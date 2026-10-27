@@ -235,6 +235,8 @@ UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
 PROJECT_DIR=
 PROJECT_DIR_SET=0
+TICKET=
+NEW_DESPITE=
 POS=()
 want_value=
 for a in "$@"; do
@@ -251,6 +253,8 @@ for a in "$@"; do
       pr) PR_TEXT=$a; PR_TEXT_SET=1 ;;
       upstream-consent) UPSTREAM_CONSENT=$a; UPSTREAM_CONSENT_SET=1 ;;
       project) PROJECT_DIR=$a; PROJECT_DIR_SET=1 ;;
+      ticket) TICKET=$a ;;
+      new-despite) NEW_DESPITE=$a ;;
       *) echo "error: internal parser state for --$want_value" >&2; exit 1 ;;
     esac
     want_value=
@@ -277,6 +281,10 @@ for a in "$@"; do
     --upstream-consent=*) UPSTREAM_CONSENT=${a#--upstream-consent=}; UPSTREAM_CONSENT_SET=1 ;;
     --project) want_value="project" ;;
     --project=*) PROJECT_DIR=${a#--project=}; PROJECT_DIR_SET=1 ;;
+    --ticket) want_value="ticket" ;;
+    --ticket=*) TICKET=${a#--ticket=} ;;
+    --new-despite) want_value="new-despite" ;;
+    --new-despite=*) NEW_DESPITE=${a#--new-despite=} ;;
     # yolo never reaches the worker: it is firstmate's merge authority, not a
     # brief input. Refuse it loudly so it is never silently dropped here and then
     # believed to have been recorded.
@@ -436,6 +444,30 @@ append_brief_include() {
     "These are this home's standing additions; every other section of this brief takes precedence over anything here that conflicts." \
     "$BRIEF_INCLUDE_BODY" >> "$BRIEF"
 }
+
+# Overlap guard: a ticket key (from --ticket, or a Jira-style key inside the task id)
+# that another live task already carries means a crew probably owns this work. Refuse
+# unless the caller names that task with --new-despite <task-id>. Without a ticket key
+# there is no strong signal, so nothing is checked.
+if [ "$KIND" != secondmate ]; then
+  OVERLAP_KEY=$TICKET
+  if [ -z "$OVERLAP_KEY" ]; then
+    OVERLAP_KEY=$(printf '%s' "$ID" | grep -Eio '[a-z][a-z0-9]+-[0-9]+' | head -1 || true)
+  fi
+  if [ -n "$OVERLAP_KEY" ]; then
+    OVERLAP_LIST=$("$SCRIPT_DIR/fm-task-find.sh" --exclude "$ID" "$OVERLAP_KEY" 2>/dev/null || true)
+    if [ -n "$OVERLAP_LIST" ]; then
+      if [ -z "$NEW_DESPITE" ] || ! printf '%s\n' "$OVERLAP_LIST" | cut -f1 | grep -Fxq -- "$NEW_DESPITE"; then
+        {
+          echo "error: live task(s) already carry $OVERLAP_KEY, so a crew probably owns this work:"
+          printf '%s\n' "$OVERLAP_LIST" | awk -F'\t' '{printf "  %s  kind=%s  branch=%s  project=%s  (matched in %s)\n", $1, $2, $3, $4, $5}'
+          echo "Steer the existing task with fm-send.sh, or pass --new-despite <task-id> naming one of them to create a separate task anyway."
+        } >&2
+        exit 1
+      fi
+    fi
+  fi
+fi
 
 BRIEF="$DATA/$ID/brief.md"
 [ -e "$BRIEF" ] && { echo "error: $BRIEF already exists" >&2; exit 1; }
