@@ -3962,6 +3962,38 @@ EOF
   return 1
 }
 
+# fm_backend_herdr_pane_tab_label: the label of the tab that owns <pane> in
+# <session>, or a non-zero status with nothing printed when it cannot be read
+# (pane gone, server down, malformed JSON). Read-only, never starts a server.
+# Pane ids restart at the same low numbers after a server restart, so a stored
+# pane id alone can name a different task's pane; the tab label (fm-<id>) is
+# what tells the two apart.
+fm_backend_herdr_pane_tab_label() {  # <session> <pane>
+  local session=$1 pane=$2 info tab_id wsid tabs
+  info=$(fm_backend_herdr_cli "$session" pane get "$pane" 2>/dev/null) || return 1
+  tab_id=$(printf '%s' "$info" | jq -r '.result.pane.tab_id // empty' 2>/dev/null)
+  wsid=$(printf '%s' "$info" | jq -r '.result.pane.workspace_id // empty' 2>/dev/null)
+  [ -n "$tab_id" ] && [ -n "$wsid" ] || return 1
+  tabs=$(fm_backend_herdr_cli "$session" tab list --workspace "$wsid" 2>/dev/null) || return 1
+  printf '%s' "$tabs" | jq -r --arg tab "$tab_id" \
+    '.result.tabs[]? | select(.tab_id == $tab) | .label // empty' 2>/dev/null | head -1
+}
+
+# fm_backend_herdr_label_mismatch: succeeds (rc 0) only when the pane's tab is
+# clearly ANOTHER firstmate task: its label starts with "fm-" and differs from
+# <expected-label>. An unreadable label, a renamed non-fm tab, or no expected
+# label never counts as a mismatch, so a hiccup in the label query cannot block
+# a send that the pane-exists check already allows.
+fm_backend_herdr_label_mismatch() {  # <session> <pane> <expected-label>
+  local actual
+  [ -n "${3:-}" ] || return 1
+  actual=$(fm_backend_herdr_pane_tab_label "$1" "$2") || return 1
+  case "$actual" in
+    fm-*) [ "$actual" != "$3" ] ;;
+    *) return 1 ;;
+  esac
+}
+
 # fm_backend_herdr_list_live: recovery/orphan discovery. Lists every tab whose
 # label looks like a firstmate task window (fm-<id>) in <session>'s, THIS
 # HOME'S OWN workspace (fm_backend_herdr_workspace_label - never another

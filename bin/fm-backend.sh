@@ -1465,7 +1465,14 @@ fm_backend_target_exists() {  # <backend> <target> [expected-label]
       # flag on top, so this check is correctly scoped even when the caller's
       # own ambient session (e.g. the primary firstmate's default session) is
       # a DIFFERENT one than the target's.
-      fm_backend_herdr_cli "$session" pane get "$pane" >/dev/null 2>&1
+      fm_backend_herdr_cli "$session" pane get "$pane" >/dev/null 2>&1 || return 1
+      # Pane ids restart at the same low numbers after a server restart, so a
+      # recorded id can name a different task's pane. When the caller knows the
+      # task label, a pane whose tab is clearly another fm-<id> task is
+      # treated as missing (fm_backend_herdr_label_mismatch).
+      if fm_backend_herdr_label_mismatch "$session" "$pane" "$expected_label"; then
+        return 1
+      fi
       ;;
     zellij)
       fm_backend_source zellij || return 1
