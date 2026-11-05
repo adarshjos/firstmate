@@ -3806,8 +3806,40 @@ Real Herdr.app exercise on 2026-11-02: the official herdr-app 0.1.11 bundle (sha
 
 `bin/fm-supervisor-target-lib.sh` now resolves `$HC_TERMINAL_ID`+`$HC_TERMINAL_SOCKET` to `<session>:<address>`/`hc`; `bin/fm-supervise-daemon.sh` still supports only `tmux herdr rex t3code` and refuses the resolved backend loudly.
 
+### Blocked status, interrupt, and the schema gate (hc 0.1.18)
+
+Measured on 2026-11-05 with `hc 0.1.18` on macOS, against a private `bin/fm-hc-lab.sh` core and, for the schema reads, scratch XDG roots.
+
+| Probe | Result |
+| --- | --- |
+| `hc schema \| jq '.methods \| length'` | 32 methods, OpenRPC, protocol generation 1. Every name in `FM_BACKEND_HC_SCHEMA_METHODS` is present. |
+| Error kinds per method in `hc schema` | `terminal.send` declares `not_found`, `machine_unknown`, `finished`, `unavailable`, `blocked`, `status_mismatch`, `invalid_params`, `config`. `terminal.keys` and `terminal.interrupt` declare no `blocked`, so the core does not refuse a key into a blocked terminal and the adapter guard is the only refusal. |
+| `HC_SESSION=<new> XDG_STATE_HOME=<scratch> XDG_RUNTIME_DIR=<scratch> hc schema` | Exit 0 and a started core: the scratch roots held `herdr-core/<session>.sock`, `core.lock`, `core.log`, and `terminals.json` afterward. `hc schema` autostarts a core like every other contact, so the adapter reads it only after the container ensure has the core up. |
+| `fm_backend_hc_container_ensure` in a lab session | Printed the session name: the version, hello, and schema gates all passed on 0.1.18. |
+| `fm_backend_busy_state hc` on a plain shell | `unknown`: no native status is reported. |
+| `fm_backend_send_key hc <t> C-u` on a plain shell | Exit 0: a key reaches a terminal that is not blocked. |
+| `fm_backend_hc_interrupt` on a plain shell | Printed `unknown`: hc pressed Ctrl+C on a program with no status and reported no effect. |
+
+```sh
+bash tests/fm-backend-hc-smoke.test.sh
+```
+
+```text
+ok - hc smoke: create_task started fm-hclab-smoke-19061-3269:t1
+ok - hc smoke: current_path follows the shell's cwd
+ok - hc smoke: send_text_line ran the command and capture shows its output
+ok - hc smoke: send_text_submit delivers through send --wait (verdict empty)
+ok - hc smoke: busy_state, send_key and interrupt work on a plain shell (interrupt outcome unknown)
+ok - hc smoke: agent_state reads dead for a shell and alive for an agent-named foreground
+ok - hc smoke: kill closes and removes the terminal
+FM_TEST_COMPLETE
+```
+
+`tests/fm-backend-hc.test.sh` pins the blocked and error words, the blocked-key refusal (exit 9 for Enter, `y`, Down, and Tab; Escape and Ctrl+C pass), the interrupt outcome, the schema refusals (a missing method, a missing error kind, several gaps, a failing or unreadable `hc schema`), and the empty-home-tag refusal against a fake `hc`.
+
 ### Not verified
 
 - A spawn with a real harness rather than the stand-in.
 - `send --wait`'s `started`/`working` proof against a real status-reporting harness; the lab run covered a non-reporting shell, whose verdict falls to the composer screen.
 - Native `status.state` reported by a real harness launched through `bin/fm-spawn.sh`.
+- A real harness stopped on a permission dialog through the new blocked paths (`fm_backend_hc_busy_state`, the `send_key` refusal, `fm-crew-state`'s `blocked` verdict, and `fm-control interrupt` through `hc interrupt`); those are pinned with a fake `hc` and exercised on a plain shell only.
