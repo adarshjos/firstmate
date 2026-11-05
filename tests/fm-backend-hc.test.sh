@@ -13,7 +13,7 @@ TMP_ROOT=$(fm_test_tmproot fm-backend-hc-tests)
 
 # The stub answers `get` from <dir>/<address>.json (exit from <address>.exit,
 # 3 = not_found when no file exists), `ls` from <dir>/ls.json, `run` with
-# <dir>/run.json, and removes <address>.json on `rm` unless <dir>/rm-sticks
+# <dir>/run.json, `interrupt` with <dir>/interrupt.json (exit from interrupt.exit), and removes <address>.json on `rm` unless <dir>/rm-sticks
 # exists. Every call is logged with its HC_SESSION and HC_SOCKET.
 make_hc_fakebin() {  # <dir> -> echoes fakebin dir
   local fb="$1/fakebin"
@@ -43,6 +43,10 @@ case "$cmd" in
     [ -f "$D/$last.exit" ] && exit "$(cat "$D/$last.exit")"
     [ -f "$D/$last.json" ] || { printf '{"error":{"kind":"not_found"}}\n' >&2; exit 3; }
     cat "$D/$last.json"
+    ;;
+  interrupt)
+    [ -f "$D/interrupt.exit" ] && exit "$(cat "$D/interrupt.exit")"
+    cat "$D/interrupt.json" 2>/dev/null || printf '{"key":"esc","outcome":"stopped"}\n'
     ;;
   rm) [ -e "$D/rm-sticks" ] || rm -f "$D/$last.json"; printf '{}\n' ;;
   read) printf 'screen of %s\n' "$last" ;;
@@ -89,6 +93,13 @@ write_terminal() {
     {address: $a, state: $s, labels: {"firstmate.task": $t, "firstmate.home": $h},
      cwd: "/start", foreground: (if $n == "" then null else {name: $n, argv: [$v], cwd: "/live", pid: 1} end)}' \
     > "$1/$2.json"
+}
+
+# set_status <address> <state> [kind] [msg]: give a written terminal a native status.
+set_status() {
+  jq --arg s "$2" --arg k "${3:-}" --arg m "${4:-}" \
+    '.status = ({app: "claude-code", state: $s} + (if $k == "" then {} else {kind: $k, msg: $m} end))' \
+    "$D/$1.json" > "$D/$1.tmp" && mv "$D/$1.tmp" "$D/$1.json"
 }
 
 hometag_of() {
@@ -360,6 +371,128 @@ test_required_tool_check_uses_the_adapter_resolver() {
   pass "hc: the bootstrap tool check resolves hc exactly as the adapter does"
 }
 
+test_busy_state_keeps_blocked_and_error_distinct() {
+  local tag out
+  setup_case busy
+  tag=$(hometag_of)
+  for a in t1 t2 t3 t4 t5 t6; do write_terminal "$D" "$a" live fm-a1 "$tag" claude claude; done
+  set_status t1 working
+  set_status t2 idle
+  set_status t3 'done'
+  set_status t4 blocked permission "approve Bash: touch /tmp/x"
+  set_status t5 error
+  # t6 reports no status; t7 does not exist.
+  jq 'del(.status)' "$D/t6.json" > "$D/t6.tmp" && mv "$D/t6.tmp" "$D/t6.json"
+  # shellcheck disable=SC2016 # the inner shell expands it
+  out=$(hc_shell 'for a in t1 t2 t3 t4 t5 t6 t7; do printf "%s=%s " $a "$(fm_backend_busy_state hc fmtest:$a)"; done')
+  assert_equals "$out" "t1=busy t2=idle t3=idle t4=blocked t5=error t6=unknown t7=unknown "     "busy_state over working, idle, done, blocked, error, no status, not found"
+  out=$(hc_shell 'fm_backend_hc_status_detail fmtest:t4')
+  assert_equals "$out" "permission: approve Bash: touch /tmp/x" "the blocked reason is readable"
+  pass "hc: busy_state maps blocked and error to their own words"
+}
+
+test_send_key_refuses_a_blocked_terminal_unless_it_declines_the_dialog() {
+  local tag rc
+  setup_case blocked-key
+  tag=$(hometag_of)
+  write_terminal "$D" t1 live fm-a1 "$tag" claude claude
+  set_status t1 blocked permission "approve Bash"
+  for key in Enter y Down Tab; do
+    rc=0
+    hc_shell "fm_backend_send_key hc fmtest:t1 $key fm-a1" >/dev/null 2>&1 || rc=$?
+    expect_code 9 "$rc" "$key must be refused with exit 9 while the terminal is blocked"
+  done
+  assert_not_contains "$(cat "$D/log")" $'\x1fkeys\x1f' "no refused key may reach hc"
+  hc_shell 'fm_backend_send_key hc fmtest:t1 Escape fm-a1' || fail "Escape declines the dialog and must pass"
+  hc_shell 'fm_backend_send_key hc fmtest:t1 C-c fm-a1' || fail "Ctrl+C declines the dialog and must pass"
+  assert_contains "$(grep $'\x1fkeys\x1f' "$D/log")" $'keys\x1f--json\x1ft1\x1f--\x1fesc' "Escape reaches hc"
+  assert_contains "$(grep $'\x1fkeys\x1f' "$D/log")" $'keys\x1f--json\x1ft1\x1f--\x1fctrl+c' "Ctrl+C reaches hc"
+  set_status t1 idle
+  : > "$D/log"
+  hc_shell 'fm_backend_send_key hc fmtest:t1 Enter fm-a1' || fail "Enter must pass once the terminal is no longer blocked"
+  assert_contains "$(cat "$D/log")" $'keys\x1f--json\x1ft1\x1f--\x1fenter' "Enter reaches an unblocked terminal"
+  printf '1\n' > "$D/t1.exit"
+  : > "$D/log"
+  expect_refused hc_shell 'fm_backend_send_key hc fmtest:t1 Escape fm-a1'
+  assert_not_contains "$(cat "$D/log")" $'\x1fkeys\x1f' "an unreadable status must not let a key through"
+  pass "hc: send_key refuses every key but Escape and Ctrl+C on a blocked terminal"
+}
+
+test_interrupt_returns_the_hc_outcome() {
+  local tag out
+  setup_case interrupt-outcome
+  tag=$(hometag_of)
+  write_terminal "$D" t1 live fm-a1 "$tag" claude claude
+  out=$(hc_shell 'fm_backend_hc_interrupt fmtest:t1 fm-a1')
+  assert_equals "$out" stopped "a stopped turn is reported as stopped"
+  assert_contains "$(grep $'\x1finterrupt\x1f' "$D/log")" $'interrupt\x1f--json\x1f--timeout\x1f5\x1ft1' "interrupt goes through hc interrupt"
+  printf '{"key":"ctrl+c","outcome":"unknown"}\n' > "$D/interrupt.json"
+  out=$(hc_shell 'fm_backend_hc_interrupt fmtest:t1 fm-a1')
+  assert_equals "$out" unknown "an unproven interrupt is reported as unknown"
+  printf '11\n' > "$D/interrupt.exit"
+  expect_refused hc_shell 'fm_backend_hc_interrupt fmtest:t1 fm-a1'
+  rm -f "$D/interrupt.exit"
+  write_terminal "$D" t2 live fm-other "$tag" claude claude
+  : > "$D/log"
+  expect_refused hc_shell 'fm_backend_hc_interrupt fmtest:t2 fm-a1'
+  assert_not_contains "$(cat "$D/log")" $'\x1finterrupt\x1f' "another task's terminal must not be interrupted"
+  pass "hc: interrupt returns hc's outcome and refuses a failed or foreign terminal"
+}
+
+test_control_interrupt_uses_hc_interrupt_for_a_status_reporter() {
+  local tag out rc=0 id=hcint2
+  setup_case interrupt-native
+  tag=$(hometag_of)
+  write_terminal "$D" t2 live "fm-$id" "$tag" 2.1.312 claude
+  set_status t2 working
+  mkdir -p "$HOMEDIR/state" "$HOMEDIR/data"
+  printf 'window=fmtest:t2\nendpoint_task_id=%s\nworktree=%s\nproject=%s\nharness=claude\nkind=scout\nbackend=hc\nhc_session=fmtest\nhc_terminal=t2\n' \
+    "$id" "$D" "$D" > "$HOMEDIR/state/$id.meta"
+  out=$(FAKE_HC_DIR=$D PATH="$FB:$PATH" FM_HC_BIN="$FB/hc" FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR \
+    FM_STATE_OVERRIDE="$HOMEDIR/state" FM_DATA_OVERRIDE="$HOMEDIR/data" FM_CONTROL_POLL=0.05 \
+    "$FM_TEST_ROOT/bin/fm-control.sh" "$id" interrupt 2>&1) || rc=$?
+  expect_code 0 "$rc" "interrupt on a status-reporting hc task should succeed"$'\n'"$out"
+  assert_contains "$out" "cancel=confirmed" "a stopped outcome is the adapter-owned confirmation"
+  assert_contains "$(cat "$D/log")" $'\x1finterrupt\x1f' "the interrupt must go through hc interrupt"
+  assert_not_contains "$(cat "$D/log")" $'\x1fkeys\x1f' "no key press may replace hc interrupt"
+  printf '{"key":"esc","outcome":"unknown"}\n' > "$D/interrupt.json"
+  rc=0
+  out=$(FAKE_HC_DIR=$D PATH="$FB:$PATH" FM_HC_BIN="$FB/hc" FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR \
+    FM_STATE_OVERRIDE="$HOMEDIR/state" FM_DATA_OVERRIDE="$HOMEDIR/data" FM_CONTROL_POLL=0.05 \
+    "$FM_TEST_ROOT/bin/fm-control.sh" "$id" interrupt 2>&1) || rc=$?
+  expect_code 0 "$rc" "an unproven outcome still delivered"$'\n'"$out"
+  assert_contains "$out" "cancel=unconfirmed hc-outcome=unknown" "any other outcome stays unconfirmed and names hc's word"
+  pass "hc: fm-control interrupt uses hc interrupt for a status reporter and reports its outcome"
+}
+
+test_busy_classifier_and_crew_state_see_a_blocked_worker() {
+  local tag out id=hcblk gen
+  setup_case classify
+  tag=$(hometag_of)
+  write_terminal "$D" t2 live "fm-$id" "$tag" 2.1.312 claude
+  set_status t2 blocked permission "approve Bash: touch /tmp/x"
+  mkdir -p "$HOMEDIR/state" "$HOMEDIR/data"
+  printf 'window=fmtest:t2\nendpoint_task_id=%s\nworktree=%s\nproject=%s\nharness=claude\nkind=scout\nbackend=hc\nhc_session=fmtest\nhc_terminal=t2\n' \
+    "$id" "$D" "$D" > "$HOMEDIR/state/$id.meta"
+  gen=$("$FM_TEST_ROOT/bin/fm-busy-event.sh" arm "$HOMEDIR/state" "$id")
+  "$FM_TEST_ROOT/bin/fm-busy-event.sh" apply "$HOMEDIR/state" "$id" busy --gen "$gen" --source claude-hook --event prompt-submit >/dev/null
+  out=$(hc_shell '. "'"$FM_TEST_ROOT"'/bin/fm-busy-lib.sh"; fm_busy_classify hc fmtest:t2 claude '"$id"' "'"$HOMEDIR"'/state"')
+  assert_equals "$out" "unknown hc-native-blocked" "a blocked terminal outranks a stale busy record"
+  out=$(FAKE_HC_DIR=$D PATH="$FB:$PATH" FM_HC_BIN="$FB/hc" FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR \
+    FM_STATE_OVERRIDE="$HOMEDIR/state" "$FM_TEST_ROOT/bin/fm-crew-state.sh" "$id" 2>&1)
+  assert_contains "$out" "state: blocked" "crew-state reports a worker waiting on a dialog as blocked"
+  assert_contains "$out" "hc-native-blocked" "crew-state names the native source"
+  assert_contains "$out" "permission: approve Bash: touch /tmp/x" "crew-state carries the dialog reason"
+  set_status t2 error
+  out=$(FAKE_HC_DIR=$D PATH="$FB:$PATH" FM_HC_BIN="$FB/hc" FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR \
+    FM_STATE_OVERRIDE="$HOMEDIR/state" "$FM_TEST_ROOT/bin/fm-crew-state.sh" "$id" 2>&1)
+  assert_contains "$out" "hc-native-error" "an errored worker is named too"
+  set_status t2 working
+  out=$(hc_shell '. "'"$FM_TEST_ROOT"'/bin/fm-busy-lib.sh"; fm_busy_classify hc fmtest:t2 claude '"$id"' "'"$HOMEDIR"'/state"')
+  assert_equals "$out" "busy claude-hook" "a working terminal keeps its record verdict"
+  pass "hc: the busy classifier and fm-crew-state surface blocked and error workers"
+}
+
 fm_test_run \
   test_hc_is_spawn_capable_and_needs_app_signals \
   test_required_tool_check_uses_the_adapter_resolver \
@@ -376,4 +509,9 @@ fm_test_run \
   test_endpoint_validation_binds_hc_meta \
   test_container_ensure_gates_binary_version_and_generation \
   test_send_text_submit_confirms_through_send_wait \
-  test_send_delimiters_and_binary_socket_pins
+  test_send_delimiters_and_binary_socket_pins \
+  test_busy_state_keeps_blocked_and_error_distinct \
+  test_send_key_refuses_a_blocked_terminal_unless_it_declines_the_dialog \
+  test_interrupt_returns_the_hc_outcome \
+  test_control_interrupt_uses_hc_interrupt_for_a_status_reporter \
+  test_busy_classifier_and_crew_state_see_a_blocked_worker

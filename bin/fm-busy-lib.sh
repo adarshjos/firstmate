@@ -60,7 +60,7 @@
 #                    unknown invalidation fm-control writes after a Devin interrupt
 #   fm-recovery      a documented recovery reset after relaunch
 # Classifier-only sources (never written into a record):
-#   endpoint-gone, herdr-native, rex-native, t3code-native, tern-native, grok-regex, rovo-regex, agy-regex, muse-session-log,
+#   endpoint-gone, herdr-native, rex-native, t3code-native, tern-native, hc-native-blocked, hc-native-error, grok-regex, rovo-regex, agy-regex, muse-session-log,
 #   cursor-transcript, missing, malformed, gen-mismatch, source-mismatch,
 #   kimi-unverified, codex-unverified, capture-failed, no-target, launch-prompt
 #
@@ -70,6 +70,10 @@
 #   2. a t3code task: the T3 server's busy, idle, or unknown verdict
 #      (the provider reports it for claude and codex alike, and no
 #      shell sits in front of the agent)
+#   2b. an hc task whose terminal reports native status blocked or error:
+#      unknown hc-native-blocked or unknown hc-native-error, ahead of any
+#      record, because a worker waiting on a dialog fires no lifecycle hook
+#      and its last record still reads busy
 #   3. standalone Kimi before verification       -> unknown kimi-unverified
 #   4. a valid, gen-matching, source-trusted record -> its state and source,
 #      UNLESS the record is still the untouched seed fm-spawn wrote at arm
@@ -1139,6 +1143,15 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
     case "$native" in
       busy|idle|unknown)
         printf '%s t3code-native' "$native"
+        return 0
+        ;;
+    esac
+  fi
+  if [ "$backend" = hc ] && command -v fm_backend_busy_state >/dev/null 2>&1; then
+    native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || true)
+    case "$native" in
+      blocked|error)
+        printf 'unknown hc-native-%s' "$native"
         return 0
         ;;
     esac

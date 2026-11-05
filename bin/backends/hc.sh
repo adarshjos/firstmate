@@ -326,10 +326,58 @@ fm_backend_hc_normalize_key() {  # <key>
   esac
 }
 
+# fm_backend_hc_native_status: the terminal's reported status word
+# (working|idle|done|blocked|error), empty when it reports none. Fails when the
+# terminal cannot be read.
+fm_backend_hc_native_status() {  # <target>
+  local json
+  json=$(fm_backend_hc_get "$1") || return 1
+  printf '%s' "$json" | jq -r '.status.state // empty' 2>/dev/null
+}
+
+# fm_backend_hc_status_detail: the blocked or error reason as one printable
+# line, `<kind>: <msg>`. The text comes from the worker's program, so it is
+# stripped of control characters and cut short.
+fm_backend_hc_status_detail() {  # <target>
+  local json
+  json=$(fm_backend_hc_get "$1") || return 1
+  printf '%s' "$json" | jq -r '(.status // {}) | [.kind // "", .msg // ""] | join(": ") | sub("^: "; "")' 2>/dev/null \
+    | LC_ALL=C tr -c '[:print:]' ' ' | cut -c1-120 | sed 's/ *$//'
+}
+
+# fm_backend_hc_send_key: `hc keys` is not refused by the core for a blocked
+# terminal, so this adapter refuses it. Any key but a cancel key would answer
+# the dialog on the worker's behalf (Enter accepts the default choice), and
+# only Escape and Ctrl+C decline it. Exit 9 matches `hc send`'s refusal.
 fm_backend_hc_send_key() {  # <target> <key> [expected-label]
+  local key status
   fm_backend_hc_target_ready "$1" "${3:-}" || return 1
+  key=$(fm_backend_hc_normalize_key "$2")
+  status=$(fm_backend_hc_native_status "$1") || return 1
+  if [ "$status" = blocked ]; then
+    case "$key" in
+      esc|ctrl+c) ;;
+      *)
+        echo "error: hc terminal $1 is blocked waiting on a dialog; refusing to send '$2' (only Escape or Ctrl+C may decline it)" >&2
+        return 9
+        ;;
+    esac
+  fi
   fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" keys --json "$FM_BACKEND_HC_ADDRESS" \
-    -- "$(fm_backend_hc_normalize_key "$2")" >/dev/null 2>&1
+    -- "$key" >/dev/null 2>&1
+}
+
+# fm_backend_hc_interrupt: `hc interrupt`, which presses Escape for a program
+# that reports status and Ctrl+C for one that does not, and never escalates.
+# Prints hc's own outcome (stopped, unknown, ...). Fails when the terminal is
+# not this task's or hc cannot deliver.
+fm_backend_hc_interrupt() {  # <target> [expected-label]
+  local out outcome
+  fm_backend_hc_target_ready "$1" "${2:-}" || return 1
+  out=$(fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" interrupt --json --timeout 5 "$FM_BACKEND_HC_ADDRESS" 2>/dev/null) || return 1
+  outcome=$(printf '%s' "$out" | jq -r '.outcome // empty' 2>/dev/null)
+  [ -n "$outcome" ] || return 1
+  printf '%s' "$outcome"
 }
 
 # fm_backend_hc_send_text_line: paste one line and submit it (`hc send`). The
@@ -410,13 +458,19 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
 }
 
 # fm_backend_hc_busy_state: hc's native agent status. `working` is busy; the
-# settled words are idle; a terminal with no reported status is unknown.
+# settled words are idle; `blocked` (the program waits on a permission,
+# question, or auth dialog) and `error` keep their own words so supervision can
+# tell them from a silent terminal; no reported status is unknown. Every shared
+# consumer tests only for the exact word `busy`, so the extra words read as
+# not busy, as tern's `blocked` does.
 fm_backend_hc_busy_state() {  # <target>
   local json
   json=$(fm_backend_hc_get "$1") || { printf 'unknown'; return 0; }
   case "$(printf '%s' "$json" | jq -r '.status.state // empty' 2>/dev/null)" in
     working) printf 'busy' ;;
     idle|done) printf 'idle' ;;
+    blocked) printf 'blocked' ;;
+    error) printf 'error' ;;
     *) printf 'unknown' ;;
   esac
 }

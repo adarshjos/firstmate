@@ -122,6 +122,12 @@ sub_captured() { fm_backend_capture hc "$T" 50 "$LABEL" | grep -qx 'Sub-Line-7';
 wait_for 10 sub_captured || fail "send_text_submit's text never reached the terminal (verdict $verdict)"
 pass "hc smoke: send_text_submit delivers through send --wait (verdict $verdict)"
 
+assert_equals "$(fm_backend_busy_state hc "$T")" unknown "a plain shell reports no native status"
+fm_backend_send_key hc "$T" C-u "$LABEL" || fail "a key must reach an unblocked terminal"
+outcome=$(fm_backend_hc_interrupt "$T" "$LABEL") || fail "hc interrupt failed on a live shell"
+[ -n "$outcome" ] || fail "hc interrupt printed no outcome"
+pass "hc smoke: busy_state, send_key and interrupt work on a plain shell (interrupt outcome $outcome)"
+
 assert_equals "$(fm_backend_agent_state hc "$T")" dead "an idle shell is dead"
 STANDIN=$(fm_agent_standin "$TMP_ROOT/standin") || fail "no agent stand-in survives a foreign name here"
 mkdir -p "$TMP_ROOT/bin/claude"

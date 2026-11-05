@@ -1611,7 +1611,18 @@ if [ "$KIND" != secondmate ]; then
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;
     idle) ;;
-    *) emit unknown pane "harness state unavailable ($BUSY_VERDICT)" ;;
+    *)
+      # An hc terminal that reports blocked (a permission, question, or auth
+      # dialog) or error is waiting on someone, which unknown would hide.
+      case "${BUSY_VERDICT#* }" in
+        hc-native-blocked|hc-native-error)
+          fm_backend_source hc 2>/dev/null || true
+          HC_DETAIL=$(fm_backend_hc_status_detail "$BACKEND_TARGET" 2>/dev/null || true)
+          emit blocked pane "worker waiting on input (${BUSY_VERDICT#* })${HC_DETAIL:+${SEP}$HC_DETAIL}"
+          ;;
+      esac
+      emit unknown pane "harness state unavailable ($BUSY_VERDICT)"
+      ;;
   esac
 fi
 

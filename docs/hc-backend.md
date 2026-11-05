@@ -97,9 +97,10 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Visible capture | `hc read --lines 0` |
 | Send a line and submit | `hc send` |
 | Submit with confirmation | `hc send --wait`; see submit safety under Limits |
-| Named key | `hc keys` |
+| Named key | `hc keys`; on a blocked terminal only Escape and Ctrl+C pass, see Limits |
+| Interrupt | `hc interrupt`; see Limits |
 | Current path | `hc get`, the foreground process's `cwd` |
-| Busy state | `hc get`, native `status.state` (`working` is busy) |
+| Busy state | `hc get`, native `status.state`: `working` is `busy`, `idle` and `done` are `idle`, `blocked` and `error` keep their own words, anything else is `unknown` |
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
 
@@ -110,6 +111,13 @@ An input, capture, or close that carries the task label refuses a terminal whose
 - Submitting a message uses one bounded `hc send --wait`.
   A started turn or a still-working wait confirms it natively; otherwise the adapter falls back to the composer screen, with Enter retries only for a proven pending composer.
   A blocked terminal (exit 9) returns `unknown` without typing or retrying and is never forced.
+- A terminal that reports `blocked` is waiting on a permission, question, or auth dialog.
+  `hc send` refuses it with exit 9, and the adapter refuses `send_key` the same way for every key except Escape and Ctrl+C, which decline the dialog.
+  Enter, `y`, and the arrow keys would answer it, and Firstmate never answers a dialog on a worker's behalf.
+- `bin/fm-busy-lib.sh` classifies a task whose terminal reports `blocked` or `error` as `unknown hc-native-blocked` or `unknown hc-native-error`, ahead of any lifecycle record, and `bin/fm-crew-state.sh` reports it as `blocked` with the dialog's kind and message.
+- `bin/fm-control.sh interrupt` calls `hc interrupt` when the worker reports status and its harness interrupts with one bare Escape.
+  It reports `cancel=confirmed` for the outcome `stopped` and `cancel=unconfirmed hc-outcome=<outcome>` for any other.
+  A worker that reports no status keeps the key path, because `hc interrupt` would press Ctrl+C there and could end the program.
 - hc reports one foreground process per terminal.
   When that process is a launcher, the adapter also reads the rest of its process group from `ps`, which works only for terminals on the local machine.
 - Right after a terminal starts, `hc get` can report no foreground process yet, and agent state reads `unreadable` until the shell is up.

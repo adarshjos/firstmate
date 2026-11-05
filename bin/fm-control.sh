@@ -566,6 +566,19 @@ interrupt_cancel_claim() {
   printf 'unconfirmed'
 }
 
+# hc_native_interrupt_applies: `hc interrupt` presses Escape once for a program
+# that reports status, which is exactly the verified key of every harness whose
+# table is a single bare Escape. Any other harness, and a program that reports no
+# status (hc would press Ctrl+C and could end it), keeps the key path.
+hc_native_interrupt_applies() {
+  [ "$BACKEND" = hc ] || return 1
+  [ "$(fm_control_interrupt_key "$HARNESS")" = Escape ] || return 1
+  [ "$(fm_control_interrupt_repeat "$HARNESS")" = 1 ] || return 1
+  [ -z "$(fm_control_interrupt_clear_key "$HARNESS")$(fm_control_interrupt_arm_signal "$HARNESS")$(fm_control_interrupt_hazard_signal "$HARNESS")" ] || return 1
+  fm_backend_source hc || return 1
+  [ -n "$(fm_backend_hc_native_status "$T" 2>/dev/null)" ]
+}
+
 # deliver_interrupt: deliver and observe the strongest adapter-owned
 # cancellation claim available after delivery. `not-running` means an armed
 # adapter's first press rendered no running turn, so nothing was cancelled; a
@@ -607,6 +620,17 @@ deliver_interrupt() {
     cancel=$(fm_backend_t3code_native_interrupt "$T") \
       || die "interrupt was not delivered to task $ID on $BACKEND"
     printf '%s' "${cancel:-unconfirmed}"
+    return 0
+  fi
+  if hc_native_interrupt_applies; then
+    cancel=$(fm_backend_hc_interrupt "$T" "$LABEL") \
+      || die "interrupt was not delivered to task $ID on $BACKEND"
+    INTERRUPT_ARMED=yes
+    INTERRUPT_HAZARD=none
+    case "$cancel" in
+      stopped) printf 'confirmed' ;;
+      *) printf 'unconfirmed hc-outcome=%s' "$cancel" ;;
+    esac
     return 0
   fi
   prepare_interrupt_ack
