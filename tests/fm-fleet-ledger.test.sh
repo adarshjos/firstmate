@@ -288,6 +288,75 @@ test_flag_off_writes_nothing() {
   pass "flag off: the whole lifecycle leaves no ledger file, offset, or lock"
 }
 
+# Spawn TASK and leave a commit on its branch that is on no remote and not on
+# local main, so a plain teardown refuses it.
+spawn_with_unlanded_commit() {
+  local out
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off 2>&1) \
+    || fail "spawn failed: $out"
+  printf 'unlanded\n' > "$WT_DIR/unlanded.txt"
+  git -C "$WT_DIR" add unlanded.txt
+  git -C "$WT_DIR" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' \
+    commit -qm 'unlanded'
+}
+
+cleaned_up_row() {  # print the task's cleaned_up record without its timestamp
+  jq -c 'select(.event == "task.cleaned_up") | del(.ts)' "$HOME_DIR/state/fleet-ledger.jsonl"
+}
+
+test_forced_teardown_of_unlanded_work_records_a_discard() {
+  local out
+  make_case discard-unlanded on
+  spawn_with_unlanded_commit
+  out=$(in_home "$ROOT/bin/fm-teardown.sh" "$TASK" 2>&1) && fail "an unforced teardown accepted unlanded work: $out"
+  assert_equals 0 "$(grep -c 'task.cleaned_up' "$HOME_DIR/state/fleet-ledger.jsonl")" \
+    "the refused teardown wrote a cleaned_up record"
+  out=$(in_home "$ROOT/bin/fm-teardown.sh" "$TASK" --force 2>&1) || fail "forced teardown failed: $out"
+  assert_equals "{\"v\":1,\"event\":\"task.cleaned_up\",\"task\":\"$TASK\",\"discarded\":true}" \
+    "$(cleaned_up_row)" "cleaned_up record"
+  pass "a forced teardown that overrides an unlanded-work refusal records discarded: true"
+}
+
+test_forced_teardown_with_nothing_to_discard_records_no_discard() {
+  local out
+  make_case discard-clean on
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off 2>&1) \
+    || fail "spawn failed: $out"
+  out=$(in_home "$ROOT/bin/fm-teardown.sh" "$TASK" --force 2>&1) || fail "forced teardown failed: $out"
+  assert_equals "{\"v\":1,\"event\":\"task.cleaned_up\",\"task\":\"$TASK\"}" \
+    "$(cleaned_up_row)" "cleaned_up record"
+  pass "a forced teardown with no unlanded work leaves the discarded member out"
+}
+
+test_forced_scout_teardown_discards_only_without_a_report() {
+  local out
+  make_case discard-scout-bare on
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --scout 2>&1) || fail "scout spawn failed: $out"
+  out=$(in_home "$ROOT/bin/fm-teardown.sh" "$TASK" --force 2>&1) || fail "forced scout teardown failed: $out"
+  assert_equals "{\"v\":1,\"event\":\"task.cleaned_up\",\"task\":\"$TASK\",\"discarded\":true}" \
+    "$(cleaned_up_row)" "cleaned_up record for a scout with no report"
+
+  make_case discard-scout-report on
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --scout 2>&1) || fail "scout spawn failed: $out"
+  printf 'findings\n' > "$HOME_DIR/data/$TASK/report.md"
+  out=$(in_home "$ROOT/bin/fm-teardown.sh" "$TASK" --force 2>&1) || fail "forced scout teardown failed: $out"
+  assert_equals "{\"v\":1,\"event\":\"task.cleaned_up\",\"task\":\"$TASK\"}" \
+    "$(cleaned_up_row)" "cleaned_up record for a scout with a report"
+  pass "a forced scout teardown records discarded: true only when no report exists"
+}
+
+test_ledger_writer_accepts_only_the_discarded_marker() {
+  local out rc=0
+  make_case writer-marker on
+  out=$(in_home "$ROOT/bin/fm-fleet-ledger.sh" cleaned_up "$TASK" discarded 2>&1) || fail "marker refused: $out"
+  assert_equals "{\"v\":1,\"event\":\"task.cleaned_up\",\"task\":\"$TASK\",\"discarded\":true}" \
+    "$(cleaned_up_row)" "cleaned_up record"
+  in_home "$ROOT/bin/fm-fleet-ledger.sh" cleaned_up "$TASK" bogus >/dev/null 2>&1 || rc=$?
+  expect_code 2 "$rc" "an unknown marker must be a usage error"
+  assert_equals 1 "$(wc -l < "$HOME_DIR/state/fleet-ledger.jsonl" | tr -d ' ')" "ledger records after the refused marker"
+  pass "the ledger writer takes discarded as the only extra cleaned_up argument"
+}
+
 test_flag_on_records_the_task_lifecycle
 test_flag_on_records_a_pr_merge_once
 test_flag_on_records_a_pr_registration
@@ -298,3 +367,7 @@ test_worker_status_command_fails_when_the_append_fails
 test_worker_status_line_lands_when_the_ledger_fails
 test_worker_status_line_with_the_flag_absent
 test_flag_off_writes_nothing
+test_forced_teardown_of_unlanded_work_records_a_discard
+test_forced_teardown_with_nothing_to_discard_records_no_discard
+test_forced_scout_teardown_discards_only_without_a_report
+test_ledger_writer_accepts_only_the_discarded_marker

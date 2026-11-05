@@ -2202,7 +2202,8 @@ read_worktree_dirt() {
 validate_worktree_teardown_safety() {
   local dirty unpushed_raw unpushed DEFAULT unmerged_raw unmerged branch
   [ -d "$WT" ] || return 0
-  [ "$FORCE" != "--force" ] || return 0
+  # --probe runs the checks under --force only to report what the force overrides.
+  [ "$FORCE" != "--force" ] || [ "${1:-}" = --probe ] || return 0
   case "$KIND" in
     secondmate|scout) return 0 ;;
   esac
@@ -3969,6 +3970,17 @@ if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   validate_worktree_teardown_safety || exit 1
 fi
 
+# Decided before the copy is returned. Only a refusal the non-forced checks
+# would have raised, or a scout closed with no report, counts as a discard.
+TEARDOWN_DISCARDED=
+if [ "$FORCE" = "--force" ]; then
+  if [ "$KIND" = scout ]; then
+    [ -f "$DATA/$ID/report.md" ] || TEARDOWN_DISCARDED=discarded
+  elif [ "$KIND" != secondmate ] && teardown_owns_worktree && [ -d "$WT" ]; then
+    validate_worktree_teardown_safety --probe >/dev/null 2>&1 || TEARDOWN_DISCARDED=discarded
+  fi
+fi
+
 if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
 # Roll the accepted legacy incarnation's stamp back to the record's exact
 # pre-stamp bytes. Uses perl - already in the teardown lifecycle's curated PATH
@@ -4206,7 +4218,7 @@ remove_pr_poll_artifacts "$STATE" "$ID" || exit 1
 retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 # Opt-in fleet activity ledger (docs/fleet-ledger.md), before the status log is
 # retired so its last lines are captured; off costs one file test.
-[ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
+[ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" ${TEARDOWN_DISCARDED:+"$TEARDOWN_DISCARDED"} || true
 teardown_retire_status "$STATE" "$ID" || exit 1
 fm_wake_queue_prune_task "$STATE" "$ID" "$T" 2>/dev/null || true
 rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
