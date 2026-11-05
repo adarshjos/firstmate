@@ -13,7 +13,9 @@ TMP_ROOT=$(fm_test_tmproot fm-backend-hc-tests)
 
 # The stub answers `get` from <dir>/<address>.json (exit from <address>.exit,
 # 3 = not_found when no file exists), `ls` from <dir>/ls.json, `run` with
-# <dir>/run.json, `interrupt` with <dir>/interrupt.json (exit from interrupt.exit), and removes <address>.json on `rm` unless <dir>/rm-sticks
+# <dir>/run.json, `schema` with the methods and error kinds the adapter needs
+# (FAKE_HC_SCHEMA_DROP_METHOD / _DROP_KIND remove one, _FAIL / _BAD break it),
+# `interrupt` with <dir>/interrupt.json (exit from interrupt.exit), and removes <address>.json on `rm` unless <dir>/rm-sticks
 # exists. Every call is logged with its HC_SESSION and HC_SOCKET.
 make_hc_fakebin() {  # <dir> -> echoes fakebin dir
   local fb="$1/fakebin"
@@ -43,6 +45,17 @@ case "$cmd" in
     [ -f "$D/$last.exit" ] && exit "$(cat "$D/$last.exit")"
     [ -f "$D/$last.json" ] || { printf '{"error":{"kind":"not_found"}}\n' >&2; exit 3; }
     cat "$D/$last.json"
+    ;;
+  schema)
+    [ -n "${FAKE_HC_SCHEMA_FAIL:-}" ] && exit 1
+    [ -n "${FAKE_HC_SCHEMA_BAD:-}" ] && { printf 'not json\n'; exit 0; }
+    jq -n --arg dm "${FAKE_HC_SCHEMA_DROP_METHOD:-}" --arg dk "${FAKE_HC_SCHEMA_DROP_KIND:-}" '
+      ["hello","server.status","terminal.run","terminal.list","terminal.get","terminal.kill","terminal.rm","terminal.send","terminal.keys","terminal.interrupt","events.subscribe"]
+      | map(select(. != $dm))
+      | map({name: ., errors: (if . == "terminal.send"
+          then (["not_found","blocked","finished","unavailable","status_mismatch"] | map(select(. != $dk)) | map({code: -32000, data: {kind: .}}))
+          else [] end)})
+      | {openrpc: "1.3.2", methods: .}'
     ;;
   interrupt)
     [ -f "$D/interrupt.exit" ] && exit "$(cat "$D/interrupt.exit")"
@@ -493,6 +506,38 @@ test_busy_classifier_and_crew_state_see_a_blocked_worker() {
   pass "hc: the busy classifier and fm-crew-state surface blocked and error workers"
 }
 
+test_container_ensure_gates_the_schema() {
+  local out
+  setup_case schema
+  out=$(hc_shell 'fm_backend_hc_container_ensure')
+  assert_equals "$out" fmtest "a schema with every needed method and error kind passes"
+  assert_contains "$(cat "$D/log")" $'\x1fschema' "container_ensure must read hc schema"
+  out=$(FAKE_HC_SCHEMA_DROP_METHOD=terminal.interrupt hc_shell 'fm_backend_hc_container_ensure' 2>&1) \
+    && fail "a schema without terminal.interrupt must be refused"
+  assert_contains "$out" "method terminal.interrupt" "the refusal names the missing method"
+  assert_contains "$out" "0.1.14 through 0.1.18" "the refusal names the verified range"
+  out=$(FAKE_HC_SCHEMA_DROP_KIND=blocked hc_shell 'fm_backend_hc_container_ensure' 2>&1) \
+    && fail "a schema without the blocked error kind must be refused"
+  assert_contains "$out" "error kind blocked" "the refusal names the missing error kind"
+  out=$(FAKE_HC_SCHEMA_DROP_KIND=status_mismatch FAKE_HC_SCHEMA_DROP_METHOD=hello hc_shell 'fm_backend_hc_container_ensure' 2>&1) \
+    && fail "a schema with several gaps must be refused"
+  assert_contains "$out" "method hello, error kind status_mismatch" "every gap is named"
+  FAKE_HC_SCHEMA_FAIL=1 expect_refused hc_shell 'fm_backend_hc_container_ensure'
+  FAKE_HC_SCHEMA_BAD=1 expect_refused hc_shell 'fm_backend_hc_container_ensure'
+  pass "hc: container_ensure refuses a schema that lacks a needed method or error kind"
+}
+
+test_create_task_refuses_an_empty_home_tag() {
+  local out
+  setup_case empty-tag
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  out=$(hc_shell 'fm_backend_hometag() { :; }; fm_backend_hc_create_task fmtest fm-a1 /proj' 2>&1) \
+    && fail "an empty home tag must refuse task creation"
+  assert_contains "$out" "tag is empty" "the refusal names the empty tag"
+  assert_not_contains "$(cat "$D/log" 2>/dev/null)" $'\x1frun\x1f' "no terminal may start without a home tag"
+  pass "hc: create_task refuses an empty home tag"
+}
+
 fm_test_run \
   test_hc_is_spawn_capable_and_needs_app_signals \
   test_required_tool_check_uses_the_adapter_resolver \
@@ -514,4 +559,6 @@ fm_test_run \
   test_send_key_refuses_a_blocked_terminal_unless_it_declines_the_dialog \
   test_interrupt_returns_the_hc_outcome \
   test_control_interrupt_uses_hc_interrupt_for_a_status_reporter \
-  test_busy_classifier_and_crew_state_see_a_blocked_worker
+  test_busy_classifier_and_crew_state_see_a_blocked_worker \
+  test_container_ensure_gates_the_schema \
+  test_create_task_refuses_an_empty_home_tag

@@ -12,6 +12,9 @@ This page owns operator setup and supported limits; the adapter header in `bin/b
 Prerequisites:
 
 - Herdr Core at version 0.1.14 or later, self-identifying as `hc x.y.z`, and a core speaking protocol generation 1.
+  The adapter is tested from 0.1.14 (the floor) through 0.1.18.
+  A newer version is not refused by number; the schema check below refuses one whose API no longer matches.
+  The container check also reads `hc schema` and refuses a core that does not declare every method and error kind the adapter uses, naming each one it lacks.
   Binary resolution uses an executable `FM_HC_BIN` override first, then `herdr-core` on `PATH`, then the `hc` alias.
   `hc` starts its own core on first use.
   [`bin/fm-install-hc.sh`](../bin/fm-install-hc.sh) owns installation usage and the checksum-verified release pin; updates remain operator-run.
@@ -85,13 +88,14 @@ hc_terminal=<address>
 `<address>` is hc's terminal address such as `t7`.
 Every adapter call sets exactly the recorded `HC_SESSION` and drops any inherited `HC_SOCKET`, which hc would otherwise prefer, so a task keeps reaching its own core even when the caller's environment names another one.
 `FM_HC_SOCKET` is the deliberate socket pin tests and labs use instead of an inherited `HC_SOCKET`.
+Task creation refuses an empty home tag, because the terminal would then carry no `firstmate.home` label and no home could tell it from another's.
 An input, capture, or close that carries the task label refuses a terminal whose `firstmate.task` or `firstmate.home` label does not match, and a close without a label still refuses a terminal that lacks this home's labels.
 
 ## Operations
 
 | Operation | hc command |
 | --- | --- |
-| Container ensure | `hc server status` plus the `hello` generation handshake over `hc connect` |
+| Container ensure | `hc server status`, the `hello` generation handshake over `hc connect`, and the `hc schema` check |
 | Create task | `hc run --bg --no-parent --outlive-parent --no-notify --cwd <project> --label ...` |
 | Capture | `hc read --lines <n>` |
 | Visible capture | `hc read --lines 0` |
@@ -129,7 +133,7 @@ An input, capture, or close that carries the task label refuses a terminal whose
 
 ## Tests
 
-`tests/fm-backend-hc.test.sh` pins the adapter against a fake `hc`.
+`tests/fm-backend-hc.test.sh` pins the adapter against a fake `hc`, including blocked and error status, the blocked-key refusal, interrupt, the schema check, and the empty home tag.
 `tests/fm-backend-hc-liveness-live-e2e.test.sh` is the default-on live guard: it launches every installed harness bare in a private core and requires `alive`.
 `tests/fm-backend-hc-smoke.test.sh` drives the real binary in an isolated lab; [`bin/fm-hc-lab.sh`](../bin/fm-hc-lab.sh) owns the isolation and metadata-tripwire contract, and [`tests/hc-test-safety.sh`](../tests/hc-test-safety.sh) owns guarded test teardown.
 `tests/fm-backend-hc-appdetect-smoke.test.sh` runs a real `bin/fm-spawn.sh` spawn in the same kind of lab for the app-terminal and explicit cases, and checks that a live app window never selects hc for a marker-less process and starts nothing for a session with no running core.

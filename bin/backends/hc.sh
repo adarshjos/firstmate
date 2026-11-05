@@ -45,8 +45,10 @@
 #
 # Binary gate: FM_HC_BIN wins, else `herdr-core`, else `hc` (the release
 # asset's name and its CLI alias). `<bin> --version` must report `hc x.y.z`
-# at or above FM_BACKEND_HC_MIN_VERSION, and container_ensure additionally
-# proves the session speaks protocol generation 1 through `hello`.
+# at or above FM_BACKEND_HC_MIN_VERSION (tested through
+# FM_BACKEND_HC_TESTED_VERSION), and container_ensure additionally proves the
+# session speaks protocol generation 1 through `hello` and that `hc schema`
+# still declares the methods and error kinds this adapter uses.
 
 # shellcheck source=bin/fm-backend-hometag-lib.sh
 . "$FM_BACKEND_LIB_DIR/fm-backend-hometag-lib.sh"
@@ -58,6 +60,17 @@
 # The verified floor: the oldest herdr-core release every adapter surface
 # (including `send --wait` and the `hello` handshake) was exercised against.
 FM_BACKEND_HC_MIN_VERSION=0.1.14
+
+# The newest release the adapter was exercised against. Versions between the
+# floor and this one are tested; a newer one is not refused, because the schema
+# gate below catches an API change that matters.
+FM_BACKEND_HC_TESTED_VERSION=0.1.18
+
+# What the adapter needs from `hc schema` (OpenRPC): every method it calls, and
+# the error kinds it reads. hc 0.1.x has no stability promise or public
+# changelog, so this gate is the cheap way to notice a silent API change.
+FM_BACKEND_HC_SCHEMA_METHODS="hello server.status terminal.run terminal.list terminal.get terminal.kill terminal.rm terminal.send terminal.keys terminal.interrupt"
+FM_BACKEND_HC_SCHEMA_ERROR_KINDS="not_found blocked finished unavailable status_mismatch"
 
 # The one protocol generation this adapter speaks.
 FM_BACKEND_HC_GENERATION=1
@@ -248,10 +261,32 @@ fm_backend_hc_hello() {  # <session>
   printf '%s' "$gen"
 }
 
+# fm_backend_hc_schema_check: prove `hc schema` still declares every method and
+# error kind in FM_BACKEND_HC_SCHEMA_METHODS and FM_BACKEND_HC_SCHEMA_ERROR_KINDS.
+# hc starts a core on contact, schema included (measured on 0.1.18), so call this
+# only once the session's core has answered. Names every missing item.
+fm_backend_hc_schema_check() {  # <session>
+  local session=$1 schema missing
+  schema=$(fm_backend_hc_env_run "$session" schema 2>/dev/null </dev/null) \
+    || { echo "error: 'hc schema' failed; cannot confirm this herdr-core matches the API the adapter uses" >&2; return 1; }
+  missing=$(printf '%s' "$schema" | jq -r \
+    --arg methods "$FM_BACKEND_HC_SCHEMA_METHODS" --arg kinds "$FM_BACKEND_HC_SCHEMA_ERROR_KINDS" '
+      [.methods[]?.name] as $have
+      | [.methods[]?.errors[]?.data.kind] as $haveKinds
+      | ([($methods | split(" "))[] | select(. as $m | $have | index($m) | not) | "method " + .]
+         + [($kinds | split(" "))[] | select(. as $k | $haveKinds | index($k) | not) | "error kind " + .])
+      | join(", ")' 2>/dev/null) \
+    || { echo "error: 'hc schema' did not return readable JSON" >&2; return 1; }
+  if [ -n "$missing" ]; then
+    echo "error: this herdr-core's schema lacks $missing, which the adapter uses (verified on $FM_BACKEND_HC_MIN_VERSION through $FM_BACKEND_HC_TESTED_VERSION); update the adapter before using backend=hc with it" >&2
+    return 1
+  fi
+}
+
 # fm_backend_hc_container_ensure: prove the binary is herdr-core at the
 # verified floor, make sure the session's core answers (hc starts its own
-# core on first use) and speaks protocol generation 1, then print the
-# session name.
+# core on first use) and speaks protocol generation 1, check its schema, then
+# print the session name.
 fm_backend_hc_container_ensure() {
   local session gen
   fm_backend_hc_version_check || return 1
@@ -269,6 +304,7 @@ fm_backend_hc_container_ensure() {
     echo "error: herdr-core session '$session' speaks protocol generation '$gen', but this adapter requires generation $FM_BACKEND_HC_GENERATION" >&2
     return 1
   fi
+  fm_backend_hc_schema_check "$session" || return 1
   printf '%s' "$session"
 }
 
@@ -280,6 +316,9 @@ fm_backend_hc_container_ensure() {
 fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
   local session=$1 label=$2 cwd=$3 home scoped dup out address
   home=$(fm_backend_hometag)
+  # An empty tag would label the terminal herdr.space=fm- with no
+  # firstmate.home, so no home could ever tell it from another's.
+  [ -n "$home" ] || { echo "error: refusing to create $label: this home's tag is empty" >&2; return 1; }
   scoped=$(fm_backend_hc_scoped_label "$label")
   dup=$(fm_backend_hc_cli "$session" ls --json --label "firstmate.task=$label" --label "firstmate.home=$home" 2>/dev/null) \
     || { echo "error: 'hc ls' failed for session '$session'; cannot create $label" >&2; return 1; }
