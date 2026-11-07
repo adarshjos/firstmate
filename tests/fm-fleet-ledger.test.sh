@@ -106,17 +106,16 @@ ledger_rows() {  # <jq filter>: print one compact row per ledger record
 }
 
 test_flag_on_records_the_task_lifecycle() {
-  local rows worktree
+  local rows
   make_case on-lifecycle on
   run_lifecycle
-  worktree=$SPAWN_WORKTREE
 
   jq -e -s 'all(.[]; .v == 1 and (.ts | type) == "number" and (.task | type) == "string")' \
     "$HOME_DIR/state/fleet-ledger.jsonl" >/dev/null \
     || fail "every record must carry v, ts, event, and task: $(cat "$HOME_DIR/state/fleet-ledger.jsonl")"
   rows=$(ledger_rows '[.event, .task] + (del(.v, .ts, .event, .task) | to_entries | map(.value))')
   assert_equals "$(cat <<EOF
-["task.dispatched","$TASK","ship","sample","claude",null,"$worktree"]
+["task.dispatched","$TASK","ship","sample","claude",null,"$SPAWN_WORKTREE"]
 ["task.status","$TASK","working",null," setup done"]
 ["task.status","$TASK","needs-decision","pick-one"," choose \"a\"\\\\b or c"]
 ["task.status","$TASK","resolved","pick-one"," [key=pick-one]  chose a"]
