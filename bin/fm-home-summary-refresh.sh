@@ -226,7 +226,7 @@ fi
 if [ "$HOME_SUMMARY_MODE" = parent ] && [ "$DETACHED" -eq 1 ] \
   && [ "${FM_HOME_SUMMARY_DETACH:-1}" != 0 ]; then
   mkdir -p "$STATE" 2>/dev/null || exit 0
-  ( "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >> "$ERROR_LOG" 2>&1 & )
+  ( trap '' HUP; "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >> "$ERROR_LOG" 2>&1 & )
   exit 0
 fi
 
