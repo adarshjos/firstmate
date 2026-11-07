@@ -34,6 +34,10 @@ FM_TEST_LIB_SOURCED=1
 # suite's fixtures were written against.
 umask 022
 
+# Spawn and teardown detach their home-summary refresh in production; tests that
+# read the ledger straight after them need it in the foreground.
+export FM_HOME_SUMMARY_DETACH=0
+
 # Fixture Git isolation for every suite that reaches this library; the helper's
 # header owns the invariant and the layers it deliberately leaves in force.
 # shellcheck source=tests/git-config-helpers.sh

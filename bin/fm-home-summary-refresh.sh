@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fm-home-summary-refresh.sh - publish this home's structured summary ledger.
 #
-# Usage: fm-home-summary-refresh.sh [--best-effort]
+# Usage: fm-home-summary-refresh.sh [--best-effort | --detached]
 #
 # The published state/home-summary.json is the exact
 # `fm-fleet-snapshot.sh --secondmate-home-summary` document for this FM_HOME.
@@ -25,6 +25,12 @@
 # teardown use that mode so this side-band publication can never change their
 # result. Without it, failures are printed and returned to the direct caller
 # for tests and diagnostics.
+#
+# With --detached, the command starts a --best-effort refresh in the background,
+# appends its output to the same log, and returns at once. Spawn and teardown
+# use it after they release their locks, so the up-to-a-minute refresh never
+# delays the caller. FM_HOME_SUMMARY_DETACH=0 makes --detached run in the
+# foreground, for tests that read the ledger straight after the caller.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,6 +47,7 @@ ERROR_LOG_MAX_BYTES=${FM_HOME_SUMMARY_ERROR_LOG_MAX_BYTES:-65536}
 HOME_SUMMARY_TIMEOUT=${FM_HOME_SUMMARY_TIMEOUT:-60}
 HOME_SUMMARY_IF_IDLE=${FM_HOME_SUMMARY_IF_IDLE:-0}
 BEST_EFFORT=0
+DETACHED=0
 HOME_SUMMARY_MODE=parent
 HOME_SUMMARY_ERROR=
 HOME_SUMMARY_FAILURE_STAMP=
@@ -59,6 +66,7 @@ usage() {
 case "${1:-}" in
   '') ;;
   --best-effort) BEST_EFFORT=1 ;;
+  --detached) BEST_EFFORT=1; DETACHED=1 ;;
   --_worker)
     HOME_SUMMARY_MODE=worker
     BEST_EFFORT=${FM_HOME_SUMMARY_WORKER_BEST_EFFORT:-0}
@@ -212,6 +220,13 @@ if [ "$HOME_SUMMARY_MODE" = log-failure ]; then
   HOME_SUMMARY_ERROR=${FM_HOME_SUMMARY_PARENT_ERROR:-"refresh worker failed"}
   HOME_SUMMARY_FAILURE_STAMP=${FM_HOME_SUMMARY_PARENT_STAMP:-}
   home_summary_log_failure
+  exit 0
+fi
+
+if [ "$HOME_SUMMARY_MODE" = parent ] && [ "$DETACHED" -eq 1 ] \
+  && [ "${FM_HOME_SUMMARY_DETACH:-1}" != 0 ]; then
+  mkdir -p "$STATE" 2>/dev/null || exit 0
+  ( "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >> "$ERROR_LOG" 2>&1 & )
   exit 0
 fi
 
