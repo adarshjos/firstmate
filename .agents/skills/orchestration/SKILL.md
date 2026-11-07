@@ -23,6 +23,8 @@ Say which mode you chose when you dispatch.
 | "quick change", "just do it", "small fix", design already clear | Quick | One Sonnet agent plans and implements, then the normal review and landing |
 | New or uncertain work, "research then build" | Full pipeline | Stages 1 to 6 below |
 
+When the captain's words match no row clearly, or only ask for investigation, a diagnosis or a recommendation, default to Scout and never to a mode that changes code.
+Ask one concise question when Quick versus Full pipeline is genuinely ambiguous.
 When a quick task touches shared interfaces or security, spans more than a handful of files, or its design proves unclear after reading the code, ask the captain before moving it to the full pipeline.
 
 ## Full pipeline
@@ -33,9 +35,9 @@ When a quick task touches shared interfaces or security, spans more than a handf
    A design change after the lock goes back to stage 2.
 4. **Implement.** A Sonnet agent per lane, in its own worktree: short plan, tests first, small commits, code-simplifier on its diff.
 5. **Review.** The captain's recorded standing request, in `config/brief-include.md`, applies in every delivery mode: PR-Agent on Sonnet (`data/pr-agent/review.sh`, up to 3 rounds), then the Pi review on DeepSeek (`data/pr-agent/review-pi.sh`).
-6. **Land.** `bin/fm-land-gate.sh` decides with no model, once task `orch-land-gate` has built it.
+6. **Land.** `bin/fm-land-gate.sh` checks readiness with no model, once task `orch-land-gate` has built it.
    Until then check by hand what `data/orchestration.md` lists.
-   The captain's landing approval stays separate.
+   The gate never replaces merge authority: `yolo`, `bin/fm-pr-merge.sh`, `bin/fm-merge-local.sh` and the captain's word still decide landing.
 
 Quick mode runs stages 4 to 6, with the agent writing its own short plan first.
 Stage details, models and skills are in `data/orchestration.md`; do not restate them in briefs from memory.
