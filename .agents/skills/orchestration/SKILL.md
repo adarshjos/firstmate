@@ -11,7 +11,8 @@ metadata:
 The captain's standing pipeline.
 The full text is `data/orchestration.md`, private home data.
 Routing lives in `config/crew-dispatch.json` and `data/captain.md`, and worker rules in `config/brief-include.md`, also private home data.
-When one of these files is absent, ask the captain rather than guess a pipeline.
+When one of these files is absent, this skill does not apply: follow `AGENTS.md` sections 4 and 7 as usual.
+The agents named below are the captain's defaults; the concrete profile still comes from `bin/fm-dispatch-resolve.sh`.
 Say which mode you chose when you dispatch.
 
 ## Pick the mode from the captain's words
@@ -31,7 +32,7 @@ When a quick task touches shared interfaces or security, spans more than a handf
 3. **Lock.** Ask the captain's calls once, in plain words, with defaults.
    A design change after the lock goes back to stage 2.
 4. **Implement.** A Sonnet agent per lane, in its own worktree: short plan, tests first, small commits, code-simplifier on its diff.
-5. **Review.** PR-Agent on Sonnet (`data/pr-agent/review.sh`, up to 3 rounds), then the Pi review on DeepSeek (`data/pr-agent/review-pi.sh`).
+5. **Review.** The captain's explicit standing request, in every delivery mode: PR-Agent on Sonnet (`data/pr-agent/review.sh`, up to 3 rounds), then the Pi review on DeepSeek (`data/pr-agent/review-pi.sh`).
 6. **Land.** `bin/fm-land-gate.sh` decides with no model, once task `orch-land-gate` has built it.
    Until then check by hand what `data/orchestration.md` lists.
    The captain's landing approval stays separate.
@@ -43,7 +44,6 @@ Stage details, models and skills are in `data/orchestration.md`; do not restate 
 
 - A stage is skipped only when the captain says so, and the brief names who said it.
 - Before any test run, check that local `main` has not moved, and rebase first if it has.
-- Local commits only unless the task's delivery mode says otherwise.
+- The task's resolved delivery mode and `yolo` posture still own pushing, PRs and merge authority.
   Never push, merge or tear down outside the owning scripts and the captain's word.
-- Choose models by fit, not by spend caps.
 - Report a failed check with its output.
