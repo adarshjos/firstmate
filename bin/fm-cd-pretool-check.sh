@@ -23,6 +23,10 @@
 # Claude-settings duplicate Cursor also loads.
 #
 # Exit/output contract (identical shape to bin/fm-arm-pretool-check.sh):
+#   REWRITE - Claude stdin mode only (--claude, payload on stdin): a command that
+#          starts with a plain `cd <dir> &&` is rewritten to a subshell via
+#          updatedInput, exit 0, JSON on stdout, no permissionDecision. Every other
+#          entry form denies instead.
 #   ALLOW - exit 0 and no output.
 #   DENY - exit 2, a Claude-shaped deny object on stderr, and a Grok-shaped
 #          deny object on stdout unless --claude was supplied.
@@ -178,12 +182,27 @@ POLICY_OUTPUT=$(node "$POLICY" --home "$FM_ROOT" --command "$CMD" 2>/dev/null) |
 
 TAB=$(printf '\t')
 DECISION=${POLICY_OUTPUT%%"$TAB"*}
-[ "$DECISION" = "deny" ] || exit 0
+[ "$DECISION" = "deny" ] || [ "$DECISION" = "rewrite" ] || exit 0
 REST=${POLICY_OUTPUT#*"$TAB"}
 [ "$REST" != "$POLICY_OUTPUT" ] || exit 0
 CODE=${REST%%"$TAB"*}
 REASON=${REST#*"$TAB"}
 [ -n "$CODE" ] && [ -n "$REASON" ] && [ "$REASON" != "$REST" ] || exit 0
+
+# A rewrite needs a payload to carry the new command, and only Claude is proven
+# to honor updatedInput here, so every other transport keeps the deny below.
+if [ "$DECISION" = "rewrite" ]; then
+  NEW_JSON=${REASON#*"$TAB"}
+  REASON=${REASON%%"$TAB"*}
+  if [ "$CLAUDE_MODE" -eq 1 ] && [ "$CMD_SET" -eq 0 ]; then
+    NEW_CMD=$(printf '%s' "$NEW_JSON" | jq -r '.' 2>/dev/null) || NEW_CMD=""
+    NOTE="[$CODE] a leading cd was rewritten to a subshell so the shell stays in the home; use git -C <dir> or a subshell for later commands."
+    if [ -n "$NEW_CMD" ] && printf '%s' "$PAYLOAD" | jq -ce --arg cmd "$NEW_CMD" --arg note "$NOTE" \
+      '{hookSpecificOutput:{hookEventName:"PreToolUse",updatedInput:(.tool_input + {command:$cmd}),additionalContext:$note}}' 2>/dev/null; then
+      exit 0
+    fi
+  fi
+fi
 
 json_escape() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n' ' '

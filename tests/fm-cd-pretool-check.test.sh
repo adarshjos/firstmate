@@ -85,7 +85,9 @@ matrix_case B05 deny 'cd /abs/path'
 matrix_case B06 deny 'pushd projects/foo'
 matrix_case B07 deny 'popd'
 matrix_case B08 deny 'X=1 cd projects/foo'
-matrix_case B09 deny 'cd projects/foo && tasks-axi add x'
+# REWRITE: a command that starts with `cd X && ...` is rewritten to a subshell on
+# Claude (updatedInput) and denied on every other entry form.
+matrix_case B09 rewrite 'cd projects/foo && tasks-axi add x'
 matrix_case B10 deny 'echo before; cd projects/foo'
 matrix_case B11 deny 'true && cd projects/foo'
 matrix_case B12 deny 'tasks-axi done x || cd projects/foo'
@@ -207,6 +209,14 @@ run_matrix_entry() {
     return
   fi
 
+  if [ "$expected" = rewrite ] && [ "$entry" = claude ]; then
+    [ "$rc" -eq 0 ] || fail "$id via claude must rewrite with exit 0, got exit $rc: $(cat "$err_file")"
+    [ ! -s "$err_file" ] || fail "$id via claude rewrite must leave stderr empty: $(cat "$err_file")"
+    jq -e '.hookSpecificOutput.updatedInput.command | startswith("( cd ")' "$out_file" >/dev/null 2>&1 \
+      || fail "$id via claude must rewrite to a subshell on stdout: $(cat "$out_file")"
+    return
+  fi
+
   [ "$rc" -eq 2 ] || fail "$id via $entry must deny, got exit $rc"
   jq -e '.hookSpecificOutput.permissionDecision == "deny" and (.systemMessage | test("\\[persistent-cd\\]"))' "$err_file" >/dev/null 2>&1 \
     || fail "$id via $entry deny must carry the persistent-cd reason code on stderr: $(cat "$err_file")"
@@ -226,6 +236,131 @@ test_full_acceptance_matrix() {
     done
   done
   pass "cd-guard acceptance matrix: ${#MATRIX_IDS[@]} cases x 5 harness entry forms, block/allow all correct"
+}
+
+# --- leading-cd rewrite (Claude updatedInput) ------------------------------
+
+claude_payload() {
+  jq -cn --arg command "$1" \
+    '{tool_name:"Bash",tool_input:{command:$command,description:"demo",timeout:5000,run_in_background:false}}'
+}
+
+rewrite_of() {
+  local out
+  out=$(claude_payload "$1" | "$CHECK" --claude 2>/dev/null) || return 1
+  printf '%s' "$out" | jq -er '.hookSpecificOutput.updatedInput.command'
+}
+
+test_rewrite_output_shape() {
+  local out err rc
+  err="$TMP_ROOT/rewrite-shape.err"
+  out=$(claude_payload 'cd projects/foo && tasks-axi add x' | "$CHECK" --claude 2>"$err"); rc=$?
+  expect_code 0 "$rc" "rewrite must exit 0"
+  [ ! -s "$err" ] || fail "rewrite must leave stderr empty: $(cat "$err")"
+  printf '%s' "$out" | jq -e '
+    .hookSpecificOutput.hookEventName == "PreToolUse"
+    and (.hookSpecificOutput | has("permissionDecision") | not)
+    and .hookSpecificOutput.updatedInput.command == "( cd projects/foo && tasks-axi add x )"
+    and .hookSpecificOutput.updatedInput.description == "demo"
+    and .hookSpecificOutput.updatedInput.timeout == 5000
+    and .hookSpecificOutput.updatedInput.run_in_background == false
+    and (.hookSpecificOutput.additionalContext | test("\\[persistent-cd\\]"))' >/dev/null \
+    || fail "rewrite output must carry the subshell command, keep other tool_input fields, and take no permission decision: $out"
+  pass "cd-guard: Claude rewrite emits updatedInput with a subshell, other fields kept, no permission decision"
+}
+
+test_rewrite_forms() {
+  local cmd want got
+  while IFS='|' read -r cmd want; do
+    got=$(rewrite_of "$cmd") || fail "must rewrite: $cmd"
+    [ "$got" = "$want" ] || fail "rewrite of [$cmd] gave [$got], want [$want]"
+  done <<'CASES'
+cd projects/foo && git status|( cd projects/foo && git status )
+cd projects/foo && a && b|( cd projects/foo && a && b )
+cd projects/foo && a; b|( cd projects/foo && a; b )
+cd "projects/foo" && echo "quoted"|( cd "projects/foo" && echo "quoted" )
+cd projects/foo && sleep 1 &|( cd projects/foo && sleep 1 & )
+CASES
+  got=$(rewrite_of $'cd projects/foo && cat <<EOF\nbody\nEOF')
+  [ "$got" = $'( cd projects/foo && cat <<EOF\nbody\nEOF\n)' ] || fail "multi-line rewrite must close the subshell on its own line: $got"
+  got=$(rewrite_of 'cd projects/foo && ls # note')
+  [ "$got" = $'( cd projects/foo && ls # note\n)' ] || fail "comment rewrite must close the subshell on its own line: $got"
+  got=$(rewrite_of 'cd projects/foo && echo "fix #1"')
+  [ "$got" = $'( cd projects/foo && echo "fix #1"\n)' ] || fail "a # inside quotes takes the safe multi-line form: $got"
+  pass "cd-guard: rewrite wraps the whole command and closes on a new line for comments and heredocs"
+}
+
+test_rewrite_is_valid_bash_and_scoped() {
+  local work out cmd rewritten
+  work="$TMP_ROOT/rewrite-run"
+  mkdir -p "$work/sub"
+  for cmd in \
+    "cd $work/sub && pwd" \
+    "cd $work/sub && pwd; pwd" \
+    "cd $work/sub && cat <<EOF
+heredoc-ok
+EOF" \
+    "cd $work/sub && pwd # trailing comment"; do
+    rewritten=$(rewrite_of "$cmd") || fail "must rewrite: $cmd"
+    bash -n -c "$rewritten" || fail "rewritten command is not valid bash: $rewritten"
+    out=$( (cd "$work" && bash -c "$rewritten"; pwd) ) || fail "rewritten command failed: $rewritten"
+    case "$out" in *"$work" ) ;; *) fail "rewritten command leaked cwd, output: $out" ;; esac
+    [ "$(printf '%s\n' "$out" | tail -n 1)" = "$work" ] || fail "parent cwd changed after rewritten command: $out"
+    claude_payload "$rewritten" | "$CHECK" --claude >/dev/null 2>&1 || fail "rewritten command must itself be allowed: $rewritten"
+  done
+  out=$(claude_payload "cd $work/sub && cat <<EOF
+heredoc-ok
+EOF" | "$CHECK" --claude | jq -r '.hookSpecificOutput.updatedInput.command' | bash)
+  [ "$out" = heredoc-ok ] || fail "heredoc body must survive the rewrite, got: $out"
+  pass "cd-guard: rewritten commands are valid bash, keep the parent cwd, and are allowed on re-check"
+}
+
+test_rewrite_not_applied_to_other_shapes() {
+  local cmd out rc
+  for cmd in \
+    'cd projects/foo; git status' \
+    'git status && cd projects/foo' \
+    'pushd projects/foo && git status' \
+    'X=1 cd projects/foo && git status' \
+    'command cd projects/foo && git status' \
+    'builtin cd projects/foo && git status' \
+    'cd projects/foo &&' \
+    'cd projects/foo || git status' \
+    "cd $PRIMARY && cd projects/foo"; do
+    out=$(claude_payload "$cmd" | "$CHECK" --claude 2>&1); rc=$?
+    expect_code 2 "$rc" "must stay denied, not rewritten: $cmd"
+    case "$out" in *updatedInput*) fail "denied command must carry no updatedInput: $cmd" ;; esac
+  done
+  pass "cd-guard: only a leading cd followed by && is rewritten; every other shape stays denied"
+}
+
+test_rewrite_only_with_claude_payload() {
+  local cmd out rc
+  cmd='cd projects/foo && git status'
+  out=$("$CHECK" --claude --command "$cmd" 2>&1); rc=$?
+  expect_code 2 "$rc" "--command has no tool_input to update, so it must deny"
+  assert_contains "$out" '[persistent-cd]' "command-mode deny must carry the reason code"
+  out=$(claude_payload "$cmd" | "$CHECK" 2>&1); rc=$?
+  expect_code 2 "$rc" "stdin without --claude (Codex shape) must deny"
+  out=$(claude_payload "$cmd" | "$CHECK" --cursor 2>&1); rc=$?
+  expect_code 0 "$rc" "cursor deny keeps exit 0"
+  printf '%s' "$out" | jq -e '.permission == "deny"' >/dev/null || fail "cursor must still deny: $out"
+  out=$(claude_payload "$cmd" | "$CHECK" --agy 2>&1); rc=$?
+  expect_code 0 "$rc" "agy deny keeps exit 0"
+  printf '%s' "$out" | jq -e '.decision == "deny"' >/dev/null || fail "agy must still deny: $out"
+  pass "cd-guard: rewrite is Claude-payload only; other transports keep the deny"
+}
+
+test_policy_cli_rewrite() {
+  local out
+  out=$(node "$ROOT/bin/fm-cd-command-policy.mjs" --command 'cd projects/foo && git status')
+  [ "$(printf '%s' "$out" | cut -f1)" = rewrite ] || fail "policy CLI must report rewrite: $out"
+  [ "$(printf '%s' "$out" | cut -f2)" = persistent-cd ] || fail "policy CLI rewrite must carry the code: $out"
+  [ "$(printf '%s' "$out" | cut -f3 | cut -c1-30)" = 'a persistent top-level directo' ] \
+    || fail "policy CLI rewrite must carry the deny reason prose: $out"
+  [ "$(printf '%s' "$out" | cut -f4 | jq -r .)" = '( cd projects/foo && git status )' ] \
+    || fail "policy CLI rewrite must carry the command as a JSON string: $out"
+  pass "cd-guard: policy CLI reports rewrite as decision, code, reason, JSON command"
 }
 
 # --- primary-checkout scoping ----------------------------------------------
@@ -419,6 +554,12 @@ test_inert_in_child_worktree
 test_inert_when_not_firstmate_repo
 test_inert_when_not_a_git_repo
 test_e2e_cwd_leak_regression
+test_rewrite_output_shape
+test_rewrite_forms
+test_rewrite_is_valid_bash_and_scoped
+test_rewrite_not_applied_to_other_shapes
+test_rewrite_only_with_claude_payload
+test_policy_cli_rewrite
 test_fail_open_empty_stdin
 test_fail_open_unparseable_json
 test_fail_open_missing_node

@@ -17,6 +17,10 @@
 // glob, or option-bearing target is never resolved and stays denied, as does
 // every pushd and popd. Without --home no target is exempt.
 //
+// One deny shape returns `rewrite` instead: a command that starts with a plain
+// `cd <dir> && ...` comes back wrapped in a subshell. The transport decides
+// whether the harness can apply it; any other harness still denies.
+//
 // The shell tokenizer and command-position analysis are imported from
 // bin/fm-arm-command-policy.mjs, the sole owner of firstmate's shell
 // classification, so this guard never duplicates shell lexing. This policy
@@ -55,8 +59,29 @@ function nodePersists(separators, index) {
   return true;
 }
 
+// A command that starts with a plain `cd <dir> && ...` is the one deny shape with
+// an exact, semantics-preserving fix: running the whole command list in a
+// subshell keeps every later word in <dir> and only drops the persistence. The
+// closing paren goes on its own line when a comment or heredoc could swallow it.
+function rewriteLeadingCd(command, lexed, nodes, separators, position) {
+  const first = lexed.tokens[0];
+  if (!first || first.type !== "word" || first.value !== "cd" || !first.literal) return null;
+  if (nodes.length < 2 || separators[0] !== "&&") return null;
+  if (position.index !== 0 || position.prefixAssignments !== 0 || position.wrappers.length > 0) return null;
+  const body = command.replace(/\s+$/, "");
+  const multiline = body.includes("\n") || body.includes("#") || body.endsWith("\\");
+  const rewritten = multiline ? `( ${body}\n)` : `( ${body} )`;
+  // The result must itself classify as allow, or the fix is not a fix.
+  if (decision(rewritten).decision !== "allow") return null;
+  return rewritten;
+}
+
 function deny(code) {
   return { decision: "deny", code, reason: REASONS[code] };
+}
+
+function rewrite(code, command) {
+  return { ...deny(code), decision: "rewrite", command };
 }
 
 function hasPathQualifiedCommandPrefix(position) {
@@ -102,8 +127,8 @@ function cdTargetsHome(command, position, wordIndex, home) {
   return resolvedTarget.every((path) => path === resolvedHome[1]);
 }
 
-function decision(command, { home = "" } = {}) {
-  const lexed = new Lexer(command).tokenize();
+function decision(commandText, { home = "" } = {}) {
+  const lexed = new Lexer(commandText).tokenize();
   // Fail open on syntax this classifier cannot tokenize. The cd-guard's threat
   // model is agent mistakes - an accidental bare `cd projects/foo` always
   // tokenizes - so we prioritize zero false blocks over catching malformed or
@@ -129,6 +154,10 @@ function decision(command, { home = "" } = {}) {
     if (!CD_BUILTINS.has(command.value)) continue;
     if (position.wrappers.some((wrapper) => FORKING_WRAPPERS.has(wrapper))) continue;
     if (cdTargetsHome(command, position, wordIndex, home)) continue;
+    if (index === 0) {
+      const rewritten = rewriteLeadingCd(commandText, lexed, nodes, separators, position);
+      if (rewritten !== null) return rewrite("persistent-cd", rewritten);
+    }
     return deny("persistent-cd");
   }
   return { decision: "allow" };
@@ -185,6 +214,8 @@ if (invokedDirectly()) {
       const result = decision(args.command, { home: args.home });
       if (result.decision === "allow") {
         process.stdout.write("allow\n");
+      } else if (result.decision === "rewrite") {
+        process.stdout.write(`rewrite\t${result.code}\t${result.reason}\t${JSON.stringify(result.command)}\n`);
       } else {
         process.stdout.write(`deny\t${result.code}\t${result.reason}\n`);
       }

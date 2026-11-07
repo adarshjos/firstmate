@@ -57,8 +57,26 @@ Blocking a top-level `cd` is safe in the strong sense: the guard's steady state 
 The one allowed `cd` target is the home: a top-level `cd` whose single literal absolute argument resolves to exactly the primary checkout the transport scoped to, under both the logical rule (`..` collapsed lexically, Bash's default) and the physical rule (symlinks followed component by component, as under `set -P`) (`cd /path/to/home`, `cd -- /path/to/home`, `cd /link/to/home`, `cd /path/to/home/bin/..`).
 That command cannot move the shell out of the home, so denying it was only friction.
 The transport passes the checkout as `--home` to the policy, which compares the resolved target against the resolved home by exact path under both rules; a target that leaves the home under either rule, such as `cd /path/to/home/link/..` where `link` points outside the home, is denied.
-Everything else stays denied: a child (`cd /path/to/home/bin`), sibling, or parent directory, a relative target such as `cd .`, a target carrying an expansion, substitution, tilde, or glob the policy would have to evaluate (`cd "$PWD"`, `cd ~`), a `cd` with options (`cd -P /path/to/home`) or extra arguments, a `pushd` or `popd` to any target, and a later `cd` in the same command list (`cd /path/to/home && cd projects/foo`).
+Everything else stays denied, except that on Claude a command starting with `cd <target> &&` is rewritten to a subshell instead (see "Leading-cd rewrite"): a child (`cd /path/to/home/bin`), sibling, or parent directory, a relative target such as `cd .`, a target carrying an expansion, substitution, tilde, or glob the policy would have to evaluate (`cd "$PWD"`, `cd ~`), a `cd` with options (`cd -P /path/to/home`) or extra arguments, a `pushd` or `popd` to any target, and a later `cd` in the same command list (`cd /path/to/home && cd projects/foo`).
 Without `--home` the policy exempts no target.
+
+### Leading-cd rewrite
+
+A command that starts with a plain `cd <dir> && ...` is rewritten instead of denied, on Claude only.
+The policy returns a `rewrite` decision carrying the whole command wrapped in a subshell: `cd projects/foo && git status` becomes `( cd projects/foo && git status )`.
+Wrapping the whole list keeps every later word in `<dir>` and drops only the persistence.
+The closing parenthesis goes on its own line when the command has a newline or a `#`, so a comment or heredoc cannot swallow it.
+The policy only offers a rewrite whose result classifies as allow.
+Only a first word `cd` with no leading assignment, wrapper, `builtin`, or `command`, followed by `&&`, qualifies.
+The target does not matter, because the subshell makes any target safe: `cd -P x && cmd` and `cd "$PWD" && cmd` are rewritten too.
+`cd x; cmd`, `cmd && cd x`, `pushd x && cmd`, and every other shape stay denied.
+A home-targeting `cd` is still allowed untouched, never rewritten.
+
+The transport renders the rewrite only for Claude stdin (`--claude`, payload on stdin), because that is the one harness proven to honor `updatedInput` here.
+It emits exit 0 and `{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{...},"additionalContext":"[persistent-cd] ..."}}` on stdout.
+`updatedInput` replaces the whole input object, so the transport copies `tool_input` and changes only `command`.
+It deliberately sets no `permissionDecision`: the rewritten command goes through the normal permission flow, so the hook never auto-approves a command the user's rules would prompt for.
+Codex, Grok, OpenCode, Pi, pi-signed, omp, Cursor, Antigravity, and any `--command` call keep the deny with the same message.
 
 ### Accepted non-goals
 
@@ -103,6 +121,7 @@ A broken hook must never deny every shell tool call.
 Identical in shape to `docs/arm-pretool-check.md`:
 
 - Allow (and inert-outside-primary) returns exit 0 with both streams empty.
+- A Claude rewrite returns exit 0 with the `updatedInput` object on stdout and stderr empty (see "Leading-cd rewrite").
 - Deny returns exit 2 and writes `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"},"systemMessage":"[persistent-cd] reason"}` to stderr.
 - Default deny mode also writes `{"decision":"deny","reason":"[persistent-cd] reason"}` to stdout for Grok.
 - `--claude` suppresses stdout completely because Claude ignores a PreToolUse deny when stdout is nonempty.
@@ -135,6 +154,7 @@ Every shell variable reference in the Grok hook command carries an inline defaul
 ## Automated validation
 
 `tests/fm-cd-pretool-check.test.sh` owns the acceptance matrix.
+Rewrite cases assert the Claude `updatedInput` shape, that the rewritten command is valid bash, keeps the parent cwd, and re-checks as allow, and that every non-Claude entry form still denies.
 Every block and allow case runs through Codex-shaped stdin, Claude-shaped stdin, Grok-shaped stdin, OpenCode-shaped CLI, and Pi-shaped CLI entry forms.
 The suite also proves the home exemption (a literal absolute `cd` to the primary checkout, with and without a symlink, allowed; a child, sibling, parent, `pushd`, option-bearing, unexpanded, or glob target denied), the end-to-end cwd-leak regression (a firstmate-owned backlog write leaking into a project clone, then denied at the exact command), the checkout scoping (fires in a git-cloned secondmate fixture, inert in a crewmate/scout linked worktree, inert outside a firstmate checkout, inert outside a git repo), the fail-open transport behavior, the prefilter fast path, the policy CLI output contract, and the per-harness wiring.
 
@@ -172,3 +192,16 @@ OPENCODE_CONFIG_CONTENT='{"permission":{"*":"allow"}}' opencode run --print-logs
 pi -p -e .pi/extensions/fm-primary-turnend-guard.ts --no-context-files --no-session "$PROMPT"
 grok --trust -p "$PROMPT" --permission-mode bypassPermissions --output-format plain
 ```
+
+## Live validation record, 2026-11-07, Claude auto mode
+
+Claude Code 2.1.319, `--permission-mode auto`, in a scratch primary-shaped checkout with the tracked Claude hook entry.
+Two separate Bash calls: `cd projects/foo && pwd > <abs>/p1 && touch <abs>/SENTINEL`, then `pwd > <abs>/p2`.
+Auto mode did not deny the changed input.
+Claude reported the hook's rewrite note and no denial.
+`p1` held the clone path and `SENTINEL` existed, so the command ran inside the subshell.
+`p2` held the home path, so the shell's cwd did not move.
+Auto mode's "a hook changed this call's input after auto mode reviewed it" denial did not appear for this settings-file command hook.
+Claude's docs say that denial can still appear in some cases, such as an earlier hook-changed call in the same response.
+The transport cannot detect that refusal, so on Claude a refused rewrite fails without a `persistent-cd` deny and the worker reissues the command.
+Only the non-Claude and `--command` entry forms keep the deny path.
