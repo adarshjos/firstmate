@@ -12,7 +12,7 @@ The captain's standing pipeline.
 The full text is `data/orchestration.md`, private home data.
 Routing lives in `config/crew-dispatch.json` and `data/captain.md`, and worker rules in `config/brief-include.md`, also private home data.
 When one of these files is absent, this skill does not apply: follow `AGENTS.md` sections 4 and 7 as usual.
-The agents named below are the captain's defaults; the concrete profile still comes from `bin/fm-dispatch-resolve.sh`.
+The agents named below are the captain's defaults; treat them as role defaults, because the profile from `bin/fm-dispatch-resolve.sh` always wins.
 Say which mode you chose when you dispatch.
 
 ## Pick the mode from the captain's words
@@ -32,7 +32,7 @@ When a quick task touches shared interfaces or security, spans more than a handf
 3. **Lock.** Ask the captain's calls once, in plain words, with defaults.
    A design change after the lock goes back to stage 2.
 4. **Implement.** A Sonnet agent per lane, in its own worktree: short plan, tests first, small commits, code-simplifier on its diff.
-5. **Review.** The captain's explicit standing request, in every delivery mode: PR-Agent on Sonnet (`data/pr-agent/review.sh`, up to 3 rounds), then the Pi review on DeepSeek (`data/pr-agent/review-pi.sh`).
+5. **Review.** The captain's recorded standing request, in `config/brief-include.md`, applies in every delivery mode: PR-Agent on Sonnet (`data/pr-agent/review.sh`, up to 3 rounds), then the Pi review on DeepSeek (`data/pr-agent/review-pi.sh`).
 6. **Land.** `bin/fm-land-gate.sh` decides with no model, once task `orch-land-gate` has built it.
    Until then check by hand what `data/orchestration.md` lists.
    The captain's landing approval stays separate.
