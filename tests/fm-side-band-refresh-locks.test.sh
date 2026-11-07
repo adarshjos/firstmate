@@ -72,14 +72,20 @@ make_case() {
   printf '%s\n' "$case_dir|$project|$slot"
 }
 
-# The caller has returned. The refresh must have started detached, without any
-# of the caller's locks, and still be running.
-assert_refresh_detached_without_locks() {
-  local what=$1 n=0
-  until grep -qx refresh-start "$REFRESH_LOG" 2>/dev/null || [ "$n" -ge 100 ]; do
+# <line> -> waits up to 10 seconds for the exact line in the refresh log.
+wait_for_refresh_line() {
+  local line=$1 n=0
+  until grep -qx "$line" "$REFRESH_LOG" 2>/dev/null || [ "$n" -ge 100 ]; do
     sleep 0.1
     n=$((n + 1))
   done
+}
+
+# The caller has returned. The refresh must have started detached, without any
+# of the caller's locks, and still be running.
+assert_refresh_detached_without_locks() {
+  local what=$1
+  wait_for_refresh_line refresh-start
   grep -qx refresh-start "$REFRESH_LOG" 2>/dev/null \
     || fail "$what: the home-summary refresh never started"
   ! grep -q '^held ' "$REFRESH_LOG" \
@@ -87,11 +93,7 @@ assert_refresh_detached_without_locks() {
   ! grep -qx refresh-end "$REFRESH_LOG" \
     || fail "$what: the caller waited for the refresh to finish"
   : > "$REFRESH_RELEASE"
-  n=0
-  until grep -qx refresh-end "$REFRESH_LOG" || [ "$n" -ge 100 ]; do
-    sleep 0.1
-    n=$((n + 1))
-  done
+  wait_for_refresh_line refresh-end
   rm -f "$REFRESH_RELEASE"
 }
 
@@ -140,7 +142,7 @@ EOF
   reset_refresh
   out=$(FM_TEST_REFRESH_LOG="$REFRESH_LOG" FM_TEST_REFRESH_RELEASE="$REFRESH_RELEASE" FM_TEST_REAL_ROOT="$ROOT" \
     FM_HOME_SUMMARY_DETACH=1 FM_ROOT_OVERRIDE='' FM_HOME="$case_dir/home" \
-    HOME="$case_dir/home" CLAUDE_CONFIG_DIR= \
+    HOME="$case_dir/home" CLAUDE_CONFIG_DIR='' \
     FM_STATE_OVERRIDE="$case_dir/home/state" FM_DATA_OVERRIDE="$case_dir/home/data" \
     FM_PROJECTS_OVERRIDE="$case_dir/home/projects" FM_CONFIG_OVERRIDE="$case_dir/home/config" \
     FM_SPAWN_NO_GUARD=1 FM_FAKE_PANE_PATH="$slot" TMUX="fake,1,0" PATH="$fakebin:$PATH" \
