@@ -79,6 +79,8 @@ run_lifecycle() {
   local out
   out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off 2>&1) \
     || fail "spawn failed: $out"
+  SPAWN_WORKTREE=$(sed -n 's/^worktree=//p' "$HOME_DIR/state/$TASK.meta" | head -1)
+  [ -n "$SPAWN_WORKTREE" ] || fail "spawn recorded no worktree in the task meta"
   {
     printf 'working [at=1790000000]: setup done\n'
     printf 'needs-decision [key=pick-one]: choose "a"\\b or c\n'
@@ -104,16 +106,17 @@ ledger_rows() {  # <jq filter>: print one compact row per ledger record
 }
 
 test_flag_on_records_the_task_lifecycle() {
-  local rows
+  local rows worktree
   make_case on-lifecycle on
   run_lifecycle
+  worktree=$SPAWN_WORKTREE
 
   jq -e -s 'all(.[]; .v == 1 and (.ts | type) == "number" and (.task | type) == "string")' \
     "$HOME_DIR/state/fleet-ledger.jsonl" >/dev/null \
     || fail "every record must carry v, ts, event, and task: $(cat "$HOME_DIR/state/fleet-ledger.jsonl")"
   rows=$(ledger_rows '[.event, .task] + (del(.v, .ts, .event, .task) | to_entries | map(.value))')
   assert_equals "$(cat <<EOF
-["task.dispatched","$TASK","ship","sample","claude",null]
+["task.dispatched","$TASK","ship","sample","claude",null,"$worktree"]
 ["task.status","$TASK","working",null," setup done"]
 ["task.status","$TASK","needs-decision","pick-one"," choose \"a\"\\\\b or c"]
 ["task.status","$TASK","resolved","pick-one"," [key=pick-one]  chose a"]
@@ -127,6 +130,29 @@ EOF
   assert_contains "$LEDGER_AFTER_POLL" '"state":"needs-decision"' "the watcher poll did not record the status lines"
   assert_absent "$HOME_DIR/state/.$TASK.fleet-ledger-offset" "cleanup left the task's ledger offset behind"
   pass "flag on: dispatch, polled status lines, the local merge after its task's pending lines, and cleanup are recorded in order"
+}
+
+test_dispatched_worktree_is_additive() {
+  local rows
+  make_case on-worktree-member on
+  in_home "$ROOT/bin/fm-fleet-ledger.sh" dispatched old-caller ship sample claude "" \
+    || fail "a six-argument dispatched call from an old caller was refused"
+  in_home "$ROOT/bin/fm-fleet-ledger.sh" dispatched new-caller ship sample claude "" /tmp/some/worktree \
+    || fail "a dispatched call with a worktree was refused"
+  rows=$(ledger_rows '[.task, .worktree]')
+  assert_equals "$(cat <<EOF
+["old-caller",null]
+["new-caller","/tmp/some/worktree"]
+EOF
+)" "$rows" "dispatched worktree member"
+  # An old reader projects only the members it knew in v1; the extra member must not matter.
+  rows=$(ledger_rows '[.v, .event, .task, .kind, .project, .harness, .model]')
+  assert_equals "$(cat <<EOF
+[1,"task.dispatched","old-caller","ship","sample","claude",null]
+[1,"task.dispatched","new-caller","ship","sample","claude",null]
+EOF
+)" "$rows" "dispatched record as an old reader sees it"
+  pass "flag on: task.dispatched carries worktree when given, null from an old caller, and an old reader's projection is unchanged"
 }
 
 test_flag_on_records_a_pr_merge_once() {
@@ -358,6 +384,7 @@ test_ledger_writer_accepts_only_the_discarded_marker() {
 }
 
 test_flag_on_records_the_task_lifecycle
+test_dispatched_worktree_is_additive
 test_flag_on_records_a_pr_merge_once
 test_flag_on_records_a_pr_registration
 test_worker_status_line_is_recorded_when_written
