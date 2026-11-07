@@ -1,0 +1,49 @@
+---
+name: orchestration
+description: Load at every task intake, before choosing agents or dispatching a ship or scout, to pick the mode (scout, quick, full pipeline) from the captain's words and run its stages.
+user-invocable: false
+metadata:
+  internal: true
+---
+
+# Orchestration
+
+The captain's standing pipeline.
+The full text is `data/orchestration.md`, private home data.
+Routing lives in `config/crew-dispatch.json` and `data/captain.md`, and worker rules in `config/brief-include.md`, also private home data.
+When one of these files is absent, ask the captain rather than guess a pipeline.
+Say which mode you chose when you dispatch.
+
+## Pick the mode from the captain's words
+
+| Words | Mode | Agents |
+|---|---|---|
+| "just scout", "research X", "look into X" | Scout | One Pi agent on `cosmos/DeepSeek-V4.1-Flash`, read-only, report only |
+| "quick change", "just do it", "small fix", design already clear | Quick | One Sonnet agent plans and implements, then the normal review and landing |
+| New or uncertain work, "research then build" | Full pipeline | Stages 1 to 6 below |
+
+When a quick task touches shared interfaces or security, spans more than a handful of files, or its design proves unclear after reading the code, ask the captain before moving it to the full pipeline.
+
+## Full pipeline
+
+1. **Research.** An Opus agent and a GPT agent (Claude harness, `gpt-6.1-sol`) answer the same question in parallel, read-only, with no coordination.
+2. **Design.** One Opus agent merges both reports, grills the design, and checks external facts against docs.
+3. **Lock.** Ask the captain's calls once, in plain words, with defaults.
+   A design change after the lock goes back to stage 2.
+4. **Implement.** A Sonnet agent per lane, in its own worktree: short plan, tests first, small commits, code-simplifier on its diff.
+5. **Review.** PR-Agent on Sonnet (`data/pr-agent/review.sh`, up to 3 rounds), then the Pi review on DeepSeek (`data/pr-agent/review-pi.sh`).
+6. **Land.** `bin/fm-land-gate.sh` decides with no model, once task `orch-land-gate` has built it.
+   Until then check by hand what `data/orchestration.md` lists.
+   The captain's landing approval stays separate.
+
+Quick mode runs stages 4 to 6, with the agent writing its own short plan first.
+Stage details, models and skills are in `data/orchestration.md`; do not restate them in briefs from memory.
+
+## Rules that never change
+
+- A stage is skipped only when the captain says so, and the brief names who said it.
+- Before any test run, check that local `main` has not moved, and rebase first if it has.
+- Local commits only unless the task's delivery mode says otherwise.
+  Never push, merge or tear down outside the owning scripts and the captain's word.
+- Choose models by fit, not by spend caps.
+- Report a failed check with its output.
