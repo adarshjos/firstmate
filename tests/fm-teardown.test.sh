@@ -5426,6 +5426,51 @@ SH
   pass "a spinning unexec'd fork copy is cut off, teardown exits 143, locks are released and the working copy is intact"
 }
 
+# The same fault can strike the teardown process itself: stock macOS Bash 3.2
+# re-faults inside free() forever once an EXIT trap is set, ignores TERM in that
+# state, and never reaches the completion line, holding the task's meta lock.
+# The stub spins the main process (bounded to 60 s) from the first top-level
+# command after the tmux stub runs, past the point the watchdog started, and
+# ignores TERM as the faulting process does.
+test_main_spin_is_cut_off_and_its_locks_recover() {
+  local case_dir rc=0 start elapsed
+  case_dir=$(make_case main-spin)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  seed_backlog_in_flight "$case_dir"
+  # $0 is only the script path once the trap fires, not while BASH_ENV runs.
+  cat > "$case_dir/spin.env" <<'ENV'
+trap 'case "$0" in */fm-teardown.sh) if [ -e "$MAIN_SPIN_GO" ] && [ ! -e "$MAIN_SPIN_GO.done" ]; then : > "$MAIN_SPIN_GO.done"; trap "" TERM; SECONDS=0; while [ "$SECONDS" -lt 60 ]; do :; done; fi ;; esac' DEBUG
+ENV
+  cat > "$case_dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+: > "$MAIN_SPIN_GO"
+SH
+  chmod +x "$case_dir/fakebin/tmux"
+  spin_fail() { pkill -KILL -f "$case_dir" 2>/dev/null || true; fail "$1"; }
+  start=$(date +%s)
+  BASH_ENV="$case_dir/spin.env" MAIN_SPIN_GO="$case_dir/spin.go" \
+  FM_TEARDOWN_FORK_SPIN_CPU=2 FM_SUPERVISION_ACTOR=main \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  elapsed=$(( $(date +%s) - start ))
+
+  [ -e "$case_dir/spin.go" ] || spin_fail "main-spin: the spin trigger never ran"
+  [ "$elapsed" -le 30 ] || spin_fail "main-spin: teardown spun for ${elapsed}s before being stopped"
+  [ "$rc" = 137 ] || spin_fail "main-spin: teardown exited $rc, expected 137 (a watchdog kill)"
+  ( . "$ROOT/bin/fm-wake-lib.sh"
+    fm_lock_try_acquire "$case_dir/state/.control-task-x1.lock" ) \
+    || spin_fail "main-spin: the control lock stayed held after the spinner died"
+  [ -z "$(git -C "$case_dir/wt" status --porcelain)" ] || spin_fail "main-spin: the working copy changed"
+  rc=0
+  MAIN_SPIN_GO="$case_dir/spin.go" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  [ "$rc" = 0 ] || spin_fail "main-spin: the rerun after the kill exited $rc"
+  assert_grep "teardown task-x1 complete" "$case_dir/stdout" "main-spin: the rerun never reported completion"
+  assert_absent "$case_dir/state/task-x1.meta" "main-spin: the rerun left the task record behind"
+  [ "$(backlog_row_state "$case_dir")" = "done" ] \
+    || spin_fail "main-spin: the rerun left the backlog item $(backlog_row_state "$case_dir")"
+  pass "a spinning teardown process is killed by the watchdog and a rerun finishes the cleanup"
+}
+
 # The watchdog must not outlive the run: a finished teardown leaves no process
 # behind, including the watchdog that guards it.
 test_finished_teardown_leaves_no_watchdog_process() {
@@ -6790,6 +6835,7 @@ test_not_found_status_after_abort_confirms_completion
 test_another_branchs_parked_run_is_never_touched
 test_own_autonomous_run_is_left_alone
 test_fork_spin_child_is_cut_off_and_locks_are_released
+test_main_spin_is_cut_off_and_its_locks_recover
 test_finished_teardown_leaves_no_watchdog_process
 test_leaked_worktree_process_is_reaped
 test_leaked_tasktmp_process_is_reaped

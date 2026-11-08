@@ -676,8 +676,12 @@ teardown_release_locks() {
 # FM_TEARDOWN_FORK_SPIN_CPU seconds of CPU, it terminates that copy's ancestors
 # up to this process first, so EXIT cleanup runs and nothing after the stuck
 # fork executes, and only then kills the stuck copy.
+# The same fault can hit this process itself, inside free(), and then its EXIT
+# trap cannot run. This process then reaches the same CPU limit (a healthy
+# teardown uses a few seconds), so it gets TERM and, if it burns more CPU
+# after that, KILL. The next acquirer takes over the locks of a killed holder.
 teardown_fork_spin_watchdog() {  # <pid> <cpu-seconds>
-  local top=$1 limit=$2 args actions sig pid sleeper quit=0
+  local top=$1 limit=$2 args actions sig pid cpu sleeper quit=0 term_cpu=
   trap 'quit=1' TERM
   cd / || return 0
   args=$(ps -ww -o args= -p "$top") || return 0
@@ -688,7 +692,7 @@ teardown_fork_spin_watchdog() {  # <pid> <cpu-seconds>
     wait "$sleeper" 2>/dev/null || true
     kill "$sleeper" 2>/dev/null || true
     [ "$quit" = 0 ] || break
-    actions=$(ps -wwAo pid=,ppid=,time=,args= | awk -v top="$top" -v args="$args" -v limit="$limit" '
+    actions=$(ps -wwAo pid=,ppid=,time=,args= | awk -v top="$top" -v args="$args" -v limit="$limit" -v term_cpu="$term_cpu" '
       function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
       function secs(t,   n, p, i, s, d) {
         d = 0
@@ -704,6 +708,10 @@ teardown_fork_spin_watchdog() {  # <pid> <cpu-seconds>
         same[pid] = (trim(line) == args)
       }
       END {
+        if ((top in cpu) && cpu[top] >= limit) {
+          if (term_cpu == "") { termed[top] = 1; print "TERM " top, cpu[top] }
+          else if (cpu[top] >= term_cpu + 5) print "KILL " top
+        }
         for (pid in same) {
           if (pid == top || !same[pid] || cpu[pid] < limit) continue
           chain = ""; p = parent[pid]
@@ -716,7 +724,8 @@ teardown_fork_spin_watchdog() {  # <pid> <cpu-seconds>
         }
       }') || continue
     [ -n "$actions" ] || continue
-    while read -r sig pid; do
+    while read -r sig pid cpu; do
+      [ "$sig $pid" != "TERM $top" ] || [ -z "$cpu" ] || term_cpu=$cpu
       kill -"$sig" "$pid" 2>/dev/null || true
     done <<ACTIONS
 $actions
