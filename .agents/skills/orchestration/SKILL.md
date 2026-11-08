@@ -35,8 +35,8 @@ When a quick task touches shared interfaces or security, spans more than a handf
    A design change after the lock goes back to stage 2.
 4. **Implement.** A Sonnet agent per lane, in its own worktree: short plan, tests first, small commits, code-simplifier on its diff.
 5. **Review.** The captain's recorded standing request, in `config/brief-include.md`, applies in every delivery mode: PR-Agent on Sonnet (`data/pr-agent/review.sh`, up to 3 rounds), then the Pi review on DeepSeek (`data/pr-agent/review-pi.sh`).
-6. **Land.** `bin/fm-land-gate.sh` checks readiness with no model, once task `orch-land-gate` has built it.
-   Until then check by hand what `data/orchestration.md` lists.
+6. **Land.** `data/land-gate/fm-land-gate.sh <task-id>` checks readiness with no model.
+   `data/land-gate/land.sh <task-id>` runs the gate, then `bin/fm-merge-local.sh` when it passes.
    The gate never replaces merge authority: `yolo`, `bin/fm-pr-merge.sh`, `bin/fm-merge-local.sh` and the captain's word still decide landing.
 
 Quick mode runs stages 4 to 6, with the agent writing its own short plan first.
