@@ -59,6 +59,14 @@ Example:
 {"v":1,"ts":1790133960,"event":"task.cleaned_up","task":"fix-login"}
 ```
 
+## Example reader
+
+A home can keep a read-only reader of the ledger and its task state in its own private `data/` folder.
+This repository does not ship one, so a fresh clone has none.
+The reader in the maintainer's home, `data/fleet-view/fm-fleet`, prints each live lane with its last status word, age, and open decision, plus the queued and held counts.
+It reads `state/*.meta`, `state/*.status`, and this ledger, gets the counts from `bin/fm-tasks-axi.sh list` (`--no-backlog` skips that call), and never writes.
+In a home that has it, run `bash data/fleet-view/test-fm-fleet.sh` to verify it.
+
 ## Limits
 
 - A worker using the current status command in its instructions records its line immediately after appending it, while the ledger is enabled.
