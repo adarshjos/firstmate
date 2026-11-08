@@ -155,14 +155,18 @@ sha256_stdin() {
 }
 
 harness_fingerprint() { # <kind>: print the hex digest, nothing when no hash tool exists
-  local kind=$1 f
+  local kind=$1 f name
   command -v shasum >/dev/null 2>&1 || command -v sha256sum >/dev/null 2>&1 || return 0
   {
     printf 'kind %s\n' "$kind"
     for f in "$SCRIPT_DIR/fm-brief.sh" "$SCRIPT_DIR/fm-dod-lib.sh" "$FM_ROOT/AGENTS.md" \
       "$FM_ROOT"/.agents/skills/*/SKILL.md; do
       [ -f "$f" ] || continue
-      printf '%s %s\n' "${f#"$FM_ROOT"/}" "$(sha256_stdin < "$f")"
+      case "$f" in
+        "$SCRIPT_DIR"/*) name=bin/${f##*/} ;;
+        *) name=${f#"$FM_ROOT"/} ;;
+      esac
+      printf '%s %s\n' "$name" "$(sha256_stdin < "$f")"
     done
     if [ "$kind" != secondmate ] && [ -f "$CONFIG/brief-include.md" ]; then
       printf 'brief-include %s\n' "$(sha256_stdin < "$CONFIG/brief-include.md")"
