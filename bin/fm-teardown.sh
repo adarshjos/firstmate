@@ -657,10 +657,10 @@ teardown_stop_watchdog() {
   local pid=${TEARDOWN_WATCHDOG_PID:-}
   [ -n "$pid" ] || return 0
   TEARDOWN_WATCHDOG_PID=
-  # Freeze it first so it cannot start another child while its children die.
-  kill -STOP "$pid" 2>/dev/null || return 0
-  pkill -P "$pid" 2>/dev/null || true
-  kill -KILL "$pid" 2>/dev/null || true
+  # TERM, not KILL: a cut-off in progress must still send its final KILL to the
+  # spinning copy, or that copy is orphaned and spins on.
+  kill -TERM "$pid" 2>/dev/null || return 0
+  wait "$pid" 2>/dev/null || true
 }
 teardown_release_locks() {
   local status=$?
@@ -677,12 +677,17 @@ teardown_release_locks() {
 # up to this process first, so EXIT cleanup runs and nothing after the stuck
 # fork executes, and only then kills the stuck copy.
 teardown_fork_spin_watchdog() {  # <pid> <cpu-seconds>
-  local top=$1 limit=$2 args actions sig pid
+  local top=$1 limit=$2 args actions sig pid sleeper quit=0
+  trap 'quit=1' TERM
   cd / || return 0
   args=$(ps -ww -o args= -p "$top") || return 0
   [ -n "$args" ] || return 0
-  while kill -0 "$top" 2>/dev/null; do
-    sleep 2
+  while [ "$quit" = 0 ] && kill -0 "$top" 2>/dev/null; do
+    sleep 2 &
+    sleeper=$!
+    wait "$sleeper" 2>/dev/null || true
+    kill "$sleeper" 2>/dev/null || true
+    [ "$quit" = 0 ] || break
     actions=$(ps -wwAo pid=,ppid=,time=,args= | awk -v top="$top" -v args="$args" -v limit="$limit" '
       function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
       function secs(t,   n, p, i, s, d) {
