@@ -723,8 +723,13 @@ $actions
 ACTIONS
   done
 }
+# A non-numeric limit would read as 0 and make every teardown subshell a spinner.
+TEARDOWN_FORK_SPIN_CPU=${FM_TEARDOWN_FORK_SPIN_CPU:-60}
+case "$TEARDOWN_FORK_SPIN_CPU" in
+  ''|*[!0-9]*|0) TEARDOWN_FORK_SPIN_CPU=60 ;;
+esac
 "$BASH" -c "$(declare -f teardown_fork_spin_watchdog)"'; teardown_fork_spin_watchdog "$@"' \
-  fm-teardown-watchdog "$$" "${FM_TEARDOWN_FORK_SPIN_CPU:-60}" </dev/null >/dev/null 2>&1 &
+  fm-teardown-watchdog "$$" "$TEARDOWN_FORK_SPIN_CPU" </dev/null >/dev/null 2>&1 &
 TEARDOWN_WATCHDOG_PID=$!
 trap teardown_release_locks EXIT
 # The refresh is optional and can take a minute: release every lock first and
