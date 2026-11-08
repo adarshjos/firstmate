@@ -709,8 +709,9 @@ teardown_fork_spin_watchdog() {  # <pid> <cpu-seconds>
           chain = ""; p = parent[pid]
           while (p != "" && p != top && p > 1) { chain = chain " " p; p = parent[p] }
           if (p != top) continue
-          print "TERM " top; n = split(chain, c, " ")
-          for (i = n; i >= 1; i--) print "TERM " c[i]
+          if (!(top in termed)) { termed[top] = 1; print "TERM " top }
+          n = split(chain, c, " ")
+          for (i = n; i >= 1; i--) if (!(c[i] in termed)) { termed[c[i]] = 1; print "TERM " c[i] }
           print "KILL " pid
         }
       }') || continue
