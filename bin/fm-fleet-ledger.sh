@@ -44,6 +44,13 @@
 # records precede them. cleaned_up then deletes the task's offset, because teardown
 # retires that status log right after. dispatched deletes any leftover offset
 # so a reused task id starts at byte 0 of its fresh log.
+# dispatched also records harness_fp, an optional member: the sha256 of the
+# worker-facing instructions that exist before any task text, so two dispatches
+# that differ only in task text share it. Inputs: the kind, the brief scaffold
+# sources (bin/fm-brief.sh, bin/fm-dod-lib.sh), the home's
+# config/brief-include.md (ship and scout only, as the scaffold reads it),
+# AGENTS.md, and every .agents/skills/*/SKILL.md, each as a path and content
+# hash. When no hash tool exists the member is omitted.
 # Every write holds state/.fleet-ledger.lock.
 #
 # Environment: FM_HOME, FM_STATE_OVERRIDE, and FM_CONFIG_OVERRIDE resolve the
@@ -143,6 +150,30 @@ load_libs() {
   LIBS_LOADED=1
 }
 
+sha256_stdin() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then sha256sum | awk '{print $1}'
+  else return 1
+  fi
+}
+
+harness_fingerprint() { # <kind>: print the hex digest, nothing when no hash tool exists
+  local kind=$1 f sum
+  command -v shasum >/dev/null 2>&1 || command -v sha256sum >/dev/null 2>&1 || return 0
+  {
+    printf 'kind %s\n' "$kind"
+    for f in "$SCRIPT_DIR/fm-brief.sh" "$SCRIPT_DIR/fm-dod-lib.sh" "$FM_ROOT/AGENTS.md" \
+      "$FM_ROOT"/.agents/skills/*/SKILL.md; do
+      [ -f "$f" ] || continue
+      sum=$(sha256_stdin < "$f")
+      printf '%s %s\n' "${f#"$FM_ROOT"/}" "$sum"
+    done
+    if [ "$kind" != secondmate ] && [ -f "$CONFIG/brief-include.md" ]; then
+      printf 'brief-include %s\n' "$(sha256_stdin < "$CONFIG/brief-include.md")"
+    fi
+  } | sha256_stdin
+}
+
 # append <event> <task> <jq-object-of-extra-members> [jq --arg pairs...]
 append() {
   local event=$1 task=$2 extra=$3 line
@@ -211,9 +242,10 @@ case "$cmd" in
     ;;
   dispatched)
     rm -f -- "$(offset_path "$2")"
+    fp=$(harness_fingerprint "$3")
     append task.dispatched "$2" \
-      '{kind: ($kind | n), project: ($project | n), harness: ($harness | n), model: ($model | n), worktree: ($worktree | n)}' \
-      --arg kind "$3" --arg project "$4" --arg harness "$5" --arg model "$6" --arg worktree "${7:-}" || rc=1
+      '{kind: ($kind | n), project: ($project | n), harness: ($harness | n), model: ($model | n), worktree: ($worktree | n)} + (if $fp == "" then {} else {harness_fp: $fp} end)' \
+      --arg kind "$3" --arg project "$4" --arg harness "$5" --arg model "$6" --arg worktree "${7:-}" --arg fp "$fp" || rc=1
     ;;
   pr_ready)
     capture_task "$2" || rc=1

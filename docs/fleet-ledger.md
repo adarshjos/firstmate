@@ -29,7 +29,7 @@ Readers must ignore members and events they do not recognize, so later versions 
 
 | Event              | Extra members                                  | Written when |
 | ------------------ | ---------------------------------------------- | ------------ |
-| `task.dispatched`  | `kind`, `project`, `harness`, `model`, `worktree` | A new worker or second mate is launched. A relaunch of an existing task is not recorded. |
+| `task.dispatched`  | `kind`, `project`, `harness`, `model`, `worktree`, optional `harness_fp` | A new worker or second mate is launched. A relaunch of an existing task is not recorded. |
 | `task.status`      | `state`, `key`, `text`                         | A complete, nonblank line in the task's status log is captured. |
 | `task.pr_ready`    | `pr`                                           | Firstmate records the task's PR as ready for review. |
 | `task.merged`      | `via` (`"pr"` or `"local"`), plus `pr` when `via` is `"pr"` | The task's PR merge is recorded, or its local-only branch landed. |
@@ -40,6 +40,11 @@ Readers must ignore members and events they do not recognize, so later versions 
 Records written before `worktree` existed lack the member, and readers that predate it ignore it.
 
 `task.cleaned_up` members: `discarded` is `true` only when a forced cleanup overrode a refusal the ordinary cleanup would have raised (unlanded work), or closed a scout with no report; every other cleanup omits it.
+
+`harness_fp` is a 64-character lowercase hex SHA-256 of the instructions a worker receives before any task text: the brief scaffold, the home's `config/brief-include.md`, `AGENTS.md`, and the agent-only skills.
+Two dispatches with the same kind and the same instruction files share a `harness_fp`, whatever their task text.
+A second mate's value leaves out `config/brief-include.md`, which its charter never takes.
+The member is absent when the home has no SHA-256 tool, so a reader must treat it as optional.
 
 `task.pr_ready` members: `pr` is the PR's full URL.
 It is written each time firstmate records a PR for the task, so registering a replacement PR, or the same PR again, writes another record; recording the PR again as part of merging it writes none.
