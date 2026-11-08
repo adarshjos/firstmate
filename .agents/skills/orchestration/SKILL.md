@@ -31,6 +31,8 @@ When a quick task touches shared interfaces or security, spans more than a handf
 
 1. **Research.** An Opus agent and a GPT agent (Claude harness, `gpt-6.1-sol`) answer the same question in parallel, read-only, with no coordination.
 2. **Design.** One Opus agent merges both reports, grills the design, and checks external facts against docs.
+   The merge agent receives the reports blinded: `data/blind-merge/blind.sh` renames them `report-A.md` and `report-B.md` in a seeded order and strips model names from headings and metadata.
+   Run its `--reveal` form after the merge to write the mapping.
 3. **Lock.** Ask the captain's calls once, in plain words, with defaults.
    A design change after the lock goes back to stage 2.
 4. **Implement.** A Sonnet agent per lane, in its own worktree: short plan, tests first, small commits, code-simplifier on its diff.
