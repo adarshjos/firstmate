@@ -113,7 +113,7 @@ test_flag_on_records_the_task_lifecycle() {
   jq -e -s 'all(.[]; .v == 1 and (.ts | type) == "number" and (.task | type) == "string")' \
     "$HOME_DIR/state/fleet-ledger.jsonl" >/dev/null \
     || fail "every record must carry v, ts, event, and task: $(cat "$HOME_DIR/state/fleet-ledger.jsonl")"
-  rows=$(ledger_rows '[.event, .task] + (del(.v, .ts, .event, .task) | to_entries | map(.value))')
+  rows=$(ledger_rows '[.event, .task] + (del(.v, .ts, .event, .task, .harness_fp) | to_entries | map(.value))')
   assert_equals "$(cat <<EOF
 ["task.dispatched","$TASK","ship","sample","claude",null,"$SPAWN_WORKTREE"]
 ["task.status","$TASK","working",null," setup done"]
@@ -382,6 +382,42 @@ test_ledger_writer_accepts_only_the_discarded_marker() {
   pass "the ledger writer takes discarded as the only extra cleaned_up argument"
 }
 
+# Spawn a fresh ship for a case and print the harness_fp of its dispatch record.
+dispatched_fp() {  # <case-name> [<brief-include text>]
+  local out
+  make_case "$1" on
+  [ -z "${2:-}" ] || printf '%s\n' "$2" > "$HOME_DIR/config/brief-include.md"
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off 2>&1) \
+    || fail "spawn failed: $out"
+  jq -r 'select(.event == "task.dispatched") | .harness_fp // "absent"' "$HOME_DIR/state/fleet-ledger.jsonl"
+}
+
+test_dispatch_records_a_stable_harness_fingerprint() {
+  local a b c
+  a=$(dispatched_fp fp-a 'Prefer small commits.')
+  b=$(dispatched_fp fp-b 'Prefer small commits.')
+  c=$(dispatched_fp fp-c 'Prefer large commits.')
+  case "$a" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
+    *) fail "harness_fp is not a hex digest: $a" ;;
+  esac
+  assert_equals 64 "${#a}" "harness_fp length"
+  assert_equals "$a" "$b" "two dispatches with different task text and the same includes must share a harness_fp"
+  [ "$a" != "$c" ] || fail "changing brief-include.md did not change harness_fp"
+  pass "dispatch: harness_fp is stable across task text and changes with brief-include.md"
+}
+
+test_harness_fingerprint_is_an_optional_member_old_readers_ignore() {
+  local row
+  dispatched_fp fp-old >/dev/null
+  # A v1 reader that projects only the documented members never sees the new one.
+  row=$(jq -c 'select(.event == "task.dispatched") | [.v, .event, .task, .kind, .project, .harness, .model]' \
+    "$HOME_DIR/state/fleet-ledger.jsonl")
+  assert_equals "[1,\"task.dispatched\",\"$TASK\",\"ship\",\"sample\",\"claude\",null]" "$row" "old-reader projection"
+  assert_contains "$(cat "$HOME_DIR/state/fleet-ledger.jsonl")" '"harness_fp":"' "record carries the optional member"
+  pass "dispatch: harness_fp is an extra member; a reader of the documented members is unaffected"
+}
+
 test_flag_on_records_the_task_lifecycle
 test_dispatched_worktree_is_additive
 test_flag_on_records_a_pr_merge_once
@@ -397,3 +433,5 @@ test_forced_teardown_of_unlanded_work_records_a_discard
 test_forced_teardown_with_nothing_to_discard_records_no_discard
 test_forced_scout_teardown_discards_only_without_a_report
 test_ledger_writer_accepts_only_the_discarded_marker
+test_dispatch_records_a_stable_harness_fingerprint
+test_harness_fingerprint_is_an_optional_member_old_readers_ignore
