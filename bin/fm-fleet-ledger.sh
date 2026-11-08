@@ -151,22 +151,18 @@ load_libs() {
 }
 
 sha256_stdin() {
-  if command -v shasum >/dev/null 2>&1; then shasum -a 256 | awk '{print $1}'
-  elif command -v sha256sum >/dev/null 2>&1; then sha256sum | awk '{print $1}'
-  else return 1
-  fi
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi | awk '{print $1}'
 }
 
 harness_fingerprint() { # <kind>: print the hex digest, nothing when no hash tool exists
-  local kind=$1 f sum
+  local kind=$1 f
   command -v shasum >/dev/null 2>&1 || command -v sha256sum >/dev/null 2>&1 || return 0
   {
     printf 'kind %s\n' "$kind"
     for f in "$SCRIPT_DIR/fm-brief.sh" "$SCRIPT_DIR/fm-dod-lib.sh" "$FM_ROOT/AGENTS.md" \
       "$FM_ROOT"/.agents/skills/*/SKILL.md; do
       [ -f "$f" ] || continue
-      sum=$(sha256_stdin < "$f")
-      printf '%s %s\n' "${f#"$FM_ROOT"/}" "$sum"
+      printf '%s %s\n' "${f#"$FM_ROOT"/}" "$(sha256_stdin < "$f")"
     done
     if [ "$kind" != secondmate ] && [ -f "$CONFIG/brief-include.md" ]; then
       printf 'brief-include %s\n' "$(sha256_stdin < "$CONFIG/brief-include.md")"

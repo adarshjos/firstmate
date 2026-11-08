@@ -397,11 +397,7 @@ test_dispatch_records_a_stable_harness_fingerprint() {
   a=$(dispatched_fp fp-a 'Prefer small commits.')
   b=$(dispatched_fp fp-b 'Prefer small commits.')
   c=$(dispatched_fp fp-c 'Prefer large commits.')
-  case "$a" in
-    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
-    *) fail "harness_fp is not a hex digest: $a" ;;
-  esac
-  assert_equals 64 "${#a}" "harness_fp length"
+  [[ $a =~ ^[0-9a-f]{64}$ ]] || fail "harness_fp is not a 64-character hex digest: $a"
   assert_equals "$a" "$b" "two dispatches with different task text and the same includes must share a harness_fp"
   [ "$a" != "$c" ] || fail "changing brief-include.md did not change harness_fp"
   pass "dispatch: harness_fp is stable across task text and changes with brief-include.md"
