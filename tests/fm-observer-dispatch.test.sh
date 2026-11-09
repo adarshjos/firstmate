@@ -65,14 +65,17 @@ test_gate_open_files_one_tagged_scout_task() {
   run_dispatch 0 FM_OBSERVER_TODAY=2026-11-10
   assert_equals 0 "$RC" "open gate exits 0 (got: $OUT)"
   assert_equals 1 "$(task_count)" "open gate files exactly one task"
-  assert_contains "$(task_list)" "brain-observer-20261110,queued,scout,dotfiles-live" "task is a queued scout for the factory repo"
-  assert_contains "$(task_list)" "tag: brain-proposal" "task carries the brain-proposal tag"
-  local brief="$HOME_DIR/data/brain-observer-20261110/brief.md"
-  assert_present "$brief" "brief written"
-  assert_not_contains "$(cat "$brief")" "{TASK}" "intent placeholder filled"
-  assert_not_contains "$(cat "$brief")" "{FIRSTMATE_SPEC}" "spec placeholder filled"
-  assert_contains "$(cat "$brief")" "brain-observer skill" "brief names the observer skill"
-  assert_contains "$(cat "$brief")" "at most 3 proposals" "brief carries the daily allowance"
+  local tasks brief_path brief
+  tasks=$(task_list)
+  assert_contains "$tasks" "brain-observer-20261110,queued,scout,dotfiles-live" "task is a queued scout for the factory repo"
+  assert_contains "$tasks" "tag: brain-proposal" "task carries the brain-proposal tag"
+  brief_path="$HOME_DIR/data/brain-observer-20261110/brief.md"
+  assert_present "$brief_path" "brief written"
+  brief=$(cat "$brief_path")
+  assert_not_contains "$brief" "{TASK}" "intent placeholder filled"
+  assert_not_contains "$brief" "{FIRSTMATE_SPEC}" "spec placeholder filled"
+  assert_contains "$brief" "brain-observer skill" "brief names the observer skill"
+  assert_contains "$brief" "at most 3 proposals" "brief carries the daily allowance"
   [ -z "$(find "$HOME_DIR/state" -name '*.meta' 2>/dev/null)" ] || fail "script spawned a worker"
   assert_equals "2026-11-10" "$(cat "$HOME_DIR/state/observer-dispatch.last")" "dispatch day recorded"
   pass "gate open: one tagged scout task and its brief, nothing spawned"

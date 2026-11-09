@@ -18,8 +18,8 @@
 #
 # Limits, so a bad day cannot flood the backlog:
 #   - one observer task a day (state/observer-dispatch.last holds the last day);
-#   - at most 3 proposals a day. Proposals are tagged tasks of any kind but
-#     scout created today; the brief tells the scout how many of the 3 remain,
+#   - at most 3 proposals a day. A proposal is a tagged non-scout task created
+#     today, in any state; the brief tells the scout how many of the 3 remain,
 #     and with none left the script files nothing.
 #
 # Exit codes: 0 gate closed, capped, already done today, filed, or brain-v2
@@ -78,7 +78,7 @@ case "$gate" in
   *) echo "observer-dispatch: $BRAIN observe gate failed with exit $gate" >&2; exit 1 ;;
 esac
 
-# Proposals filed today: tagged rows that are not scout tasks, in any state.
+# The default list omits done tasks, so count them in a second pass.
 count_proposals() {
   local state_args out total=0 n
   for state_args in "" "--state done"; do
