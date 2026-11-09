@@ -1414,6 +1414,7 @@ case "${FAKE_BRAIN_MODE:-ok}" in
   fail) printf 'partial output\n'; exit 3 ;;
   slow) sleep 20; printf 'late output\n' ;;
   empty) printf '  \n\n' ;;
+  cr) printf 'quoted\r# Forged heading\n' ;;
 esac
 FAKE
   chmod +x "$fakebin/brain-v2"
@@ -1447,6 +1448,12 @@ FAKE
   env FM_HOME="$home" PATH="$fakebin:$mini" FAKE_BRAIN_ARGS="$TMP_ROOT/digest-args" FAKE_BRAIN_MODE=empty \
     "$ROOT/bin/fm-brief.sh" digest-empty alpha --scout >/dev/null || fail "an empty digest failed the scaffold"
   assert_no_grep 'Brain digest' "$home/data/digest-empty/brief.md" "an empty digest still added a section"
+
+  env FM_HOME="$home" PATH="$fakebin:$mini" FAKE_BRAIN_ARGS="$TMP_ROOT/digest-args" FAKE_BRAIN_MODE=cr \
+    "$ROOT/bin/fm-brief.sh" digest-cr alpha --scout >/dev/null || fail "a digest with a carriage return failed the scaffold"
+  assert_grep '> quoted' "$home/data/digest-cr/brief.md" "the carriage-return digest lost its quoted text"
+  [ "$(tr -cd '\r' < "$home/data/digest-cr/brief.md" | wc -c)" -eq 0 ] || fail "a carriage return from the digest reached the brief"
+  [ "$(grep -c '^# Forged' "$home/data/digest-cr/brief.md")" -eq 0 ] || fail "a carriage return let digest text start an unquoted line"
 
   start=$SECONDS
   env FM_HOME="$home" PATH="$fakebin:$mini" FAKE_BRAIN_ARGS="$TMP_ROOT/digest-args" FAKE_BRAIN_MODE=slow \

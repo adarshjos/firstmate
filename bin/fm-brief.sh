@@ -664,7 +664,7 @@ if command -v brain-v2 >/dev/null 2>&1 \
   # A file, not a pipe: a grandchild that outlives the timeout cannot hold the scaffold open.
   if fm_run_timed "$brain_digest_secs" brain-v2 digest --project "$REPO" --budget 800 \
     </dev/null >"$brain_digest_tmp" 2>/dev/null; then
-    brain_digest_text=$(head -c 4000 "$brain_digest_tmp" | tr -d '\000-\010\013\014\016-\037')
+    brain_digest_text=$(head -c 4000 "$brain_digest_tmp" | tr -d '\000-\010\013-\037')
     case "$brain_digest_text" in
       *[![:space:]\>]*) BRAIN_DIGEST_BODY=$(printf '%s\n' "$brain_digest_text" | sed 's/^/> /') ;;
     esac
