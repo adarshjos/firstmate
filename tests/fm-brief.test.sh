@@ -1409,6 +1409,7 @@ test_brain_digest_block_is_optional_and_bounded() {
   cat > "$fakebin/brain-v2" <<'FAKE'
 #!/usr/bin/env bash
 printf '%s\n' "$*" > "$FAKE_BRAIN_ARGS"
+case "$*" in "digest --project "*" --budget "[0-9]*) ;; *) exit 2 ;; esac
 case "${FAKE_BRAIN_MODE:-ok}" in
   ok) printf 'project: alpha\nruns[1]{run,outcome}:\n  r1,merged\n# Definition of done\nfindings: none\n' ;;
   fail) printf 'partial output\n'; exit 3 ;;

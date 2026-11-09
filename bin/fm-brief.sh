@@ -155,7 +155,7 @@
 # anything is written. Secondmate charters never take it.
 # When the optional `brain-v2` command is on PATH, ship and scout scaffolds also
 # get a "# Brain digest for project <repo>" section filled from
-# `brain-v2 digest --project <repo>`, placed before the home additions. Each line
+# `brain-v2 digest --project <repo> --budget 800`, placed before the home additions. Each line
 # is quoted and the section says it is data, not instructions. The digest is
 # bounded by a 10 s timeout (FM_BRAIN_DIGEST_TIMEOUT overrides it) and a size
 # cap. A missing command, a failure, a timeout, or empty output adds nothing and

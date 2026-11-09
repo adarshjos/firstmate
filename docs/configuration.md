@@ -1838,7 +1838,7 @@ The text is static and never executed or expanded; secondmate charters never tak
 ## Brain digest in briefs
 
 When the optional `brain-v2` command is on `PATH`, `bin/fm-brief.sh` adds a `# Brain digest for project <repo>` section to every ship and scout brief, ahead of the home additions.
-The section holds only what `brain-v2 digest --project <repo>` prints, quoted line by line and labelled as data, not instructions.
+The section holds only what `brain-v2 digest --project <repo> --budget 800` prints, quoted line by line and labelled as data, not instructions.
 A missing command, a failure, a timeout (10 seconds, `FM_BRAIN_DIGEST_TIMEOUT` overrides it), or empty output adds nothing and never fails the scaffold.
 
 ## Home branch prompt include (config/branch-prompt-include.md)
