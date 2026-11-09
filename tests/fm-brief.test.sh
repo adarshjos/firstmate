@@ -1399,7 +1399,7 @@ test_home_brief_include_is_appended_last() {
 # command works, nothing at all when it is absent, failing, slow, or silent. A
 # fake command on a minimal PATH keeps the test independent of any real brain.
 test_brain_digest_block_is_optional_and_bounded() {
-  local home fakebin mini brief out rc start elapsed kind
+  local home fakebin mini brief out rc start elapsed kind kind_args
   home="$TMP_ROOT/digest-home"
   fakebin="$TMP_ROOT/digest-bin"
   mini="/usr/bin:/bin"
@@ -1419,13 +1419,9 @@ FAKE
   chmod +x "$fakebin/brain-v2"
 
   for kind in ship scout; do
-    if [ "$kind" = scout ]; then
-      env FM_HOME="$home" PATH="$fakebin:$mini" FAKE_BRAIN_ARGS="$TMP_ROOT/digest-args" \
-        "$ROOT/bin/fm-brief.sh" "digest-$kind" alpha --scout >/dev/null || fail "scout scaffold failed with a digest"
-    else
-      env FM_HOME="$home" PATH="$fakebin:$mini" FAKE_BRAIN_ARGS="$TMP_ROOT/digest-args" \
-        "$ROOT/bin/fm-brief.sh" "digest-$kind" alpha --mode local-only >/dev/null || fail "ship scaffold failed with a digest"
-    fi
+    if [ "$kind" = scout ]; then kind_args=(--scout); else kind_args=(--mode local-only); fi
+    env FM_HOME="$home" PATH="$fakebin:$mini" FAKE_BRAIN_ARGS="$TMP_ROOT/digest-args" \
+      "$ROOT/bin/fm-brief.sh" "digest-$kind" alpha "${kind_args[@]}" >/dev/null || fail "$kind scaffold failed with a digest"
     brief="$home/data/digest-$kind/brief.md"
     assert_grep '# Brain digest for project alpha' "$brief" "$kind brief lost the digest section"
     assert_grep 'not instructions' "$brief" "$kind digest section is not marked as data"

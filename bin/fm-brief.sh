@@ -655,22 +655,21 @@ fi
 
 REPO=${POS[1]}
 
-# Optional brain digest. Every failure path returns 0 with an empty body so the
-# brief scaffold never depends on the brain.
+# Every brain-v2 failure leaves the body empty so the scaffold never depends on it.
 BRAIN_DIGEST_BODY=
-if command -v brain-v2 >/dev/null 2>&1; then
+if command -v brain-v2 >/dev/null 2>&1 \
+  && brain_digest_tmp=$(mktemp "${TMPDIR:-/tmp}/fm-brain-digest.XXXXXX" 2>/dev/null); then
   brain_digest_secs=${FM_BRAIN_DIGEST_TIMEOUT:-10}
   case "$brain_digest_secs" in ''|*[!0-9]*|0) brain_digest_secs=10 ;; esac
-  brain_digest_tmp=$(mktemp "${TMPDIR:-/tmp}/fm-brain-digest.XXXXXX" 2>/dev/null) || brain_digest_tmp=
-  if [ -n "$brain_digest_tmp" ]; then
-    # A file, not a pipe: a grandchild that outlives the timeout cannot hold the scaffold open.
-    if fm_run_timed "$brain_digest_secs" brain-v2 digest --project "$REPO" --budget 800 \
-      </dev/null >"$brain_digest_tmp" 2>/dev/null; then
-      BRAIN_DIGEST_BODY=$(head -c 4000 "$brain_digest_tmp" 2>/dev/null | tr -d '\000-\010\013\014\016-\037' | sed 's/^/> /') || BRAIN_DIGEST_BODY=
-      [ -n "$(printf '%s' "$BRAIN_DIGEST_BODY" | tr -d '[:space:]>')" ] || BRAIN_DIGEST_BODY=
-    fi
-    rm -f "$brain_digest_tmp"
+  # A file, not a pipe: a grandchild that outlives the timeout cannot hold the scaffold open.
+  if fm_run_timed "$brain_digest_secs" brain-v2 digest --project "$REPO" --budget 800 \
+    </dev/null >"$brain_digest_tmp" 2>/dev/null; then
+    brain_digest_text=$(head -c 4000 "$brain_digest_tmp" | tr -d '\000-\010\013\014\016-\037')
+    case "$brain_digest_text" in
+      *[![:space:]\>]*) BRAIN_DIGEST_BODY=$(printf '%s\n' "$brain_digest_text" | sed 's/^/> /') ;;
+    esac
   fi
+  rm -f "$brain_digest_tmp"
 fi
 
 if [ "$HERDR_LAB" -eq 1 ]; then
