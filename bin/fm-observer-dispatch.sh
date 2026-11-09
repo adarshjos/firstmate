@@ -23,8 +23,8 @@
 #     and with none left the script files nothing.
 #
 # Exit codes: 0 gate closed, capped, already done today, filed, or brain-v2
-# absent; 1 unexpected gate exit or a filing failure (a failed filing is
-# rolled back, so the next run retries).
+# absent; 1 unexpected gate exit, a failed cap check, or a filing failure (a failed
+# filing is rolled back, so the next run retries).
 #
 # Environment:
 #   FM_HOME                  firstmate home (default: the code root)
@@ -83,7 +83,7 @@ count_proposals() {
   local state_args out total=0 n
   for state_args in "" "--state done"; do
     # shellcheck disable=SC2086
-    out=$("$SCRIPT_DIR/fm-tasks-axi.sh" list $state_args --fields body,created 2>/dev/null) || continue
+    out=$("$SCRIPT_DIR/fm-tasks-axi.sh" list $state_args --fields body,created 2>/dev/null) || return 1
     n=$(printf '%s\n' "$out" | awk -F, -v tag="$TAG" -v day="$TODAY" \
       'index($0, tag) && $3 != "scout" && $NF == day { n++ } END { print n + 0 }')
     total=$((total + n))
@@ -91,7 +91,10 @@ count_proposals() {
   printf '%s\n' "$total"
 }
 
-proposals=$(count_proposals)
+proposals=$(count_proposals) || {
+  echo "observer-dispatch: could not list tasks to check the daily cap" >&2
+  exit 1
+}
 remaining=$((MAX_PROPOSALS - proposals))
 if [ "$remaining" -le 0 ]; then
   exit 0

@@ -134,6 +134,18 @@ test_gate_error_files_nothing_and_fails() {
   pass "gate error: nothing filed, exit 1"
 }
 
+test_cap_check_failure_files_nothing_and_fails() {
+  new_home
+  mkdir -p "$TMP_ROOT/brokenbin"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$TMP_ROOT/brokenbin/tasks-axi"
+  chmod +x "$TMP_ROOT/brokenbin/tasks-axi"
+  run_dispatch 0 PATH="$TMP_ROOT/brokenbin:$FAKEBIN:$PATH"
+  assert_equals 1 "$RC" "a failed cap check fails visibly (got: $OUT)"
+  assert_contains "$OUT" "daily cap" "error names the cap check"
+  assert_absent "$HOME_DIR/state/observer-dispatch.last" "failed cap check records no dispatch day"
+  pass "cap check failure: nothing filed, exit 1"
+}
+
 fm_test_run \
   test_gate_closed_files_nothing \
   test_gate_open_files_one_tagged_scout_task \
@@ -141,4 +153,5 @@ fm_test_run \
   test_next_day_files_again \
   test_daily_proposal_cap \
   test_missing_command_files_nothing \
-  test_gate_error_files_nothing_and_fails
+  test_gate_error_files_nothing_and_fails \
+  test_cap_check_failure_files_nothing_and_fails
