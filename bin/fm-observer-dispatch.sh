@@ -103,6 +103,12 @@ fi
 ID="brain-observer-${TODAY//-/}"
 if [ "$remaining" -eq 1 ]; then noun=proposal; else noun=proposals; fi
 
+# A brief already on disk means an earlier run filed today's task and lost its ledger.
+if [ -e "$DATA/$ID" ]; then
+  mkdir -p "$STATE" && printf '%s\n' "$TODAY" > "$LEDGER"
+  exit 0
+fi
+
 "$SCRIPT_DIR/fm-tasks-axi.sh" add "$ID" "brain observer scout for $TODAY" \
   --kind scout --repo "$REPO" --body "$TAG; daily brain observer scout, gate passed $TODAY" >/dev/null || {
   echo "observer-dispatch: could not file $ID" >&2
@@ -131,6 +137,9 @@ filled=$(
     { print }
   ' "$BRIEF"
 ) || rollback "could not fill the brief"
+case "$filled" in
+  *"{TASK}"*|*"{FIRSTMATE_SPEC}"*) rollback "brief placeholders were not filled" ;;
+esac
 printf '%s\n' "$filled" > "$BRIEF" || rollback "could not write the brief"
 
 mkdir -p "$STATE" || rollback "could not create the state directory"

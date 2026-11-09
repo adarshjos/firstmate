@@ -146,6 +146,18 @@ test_cap_check_failure_files_nothing_and_fails() {
   pass "cap check failure: nothing filed, exit 1"
 }
 
+test_existing_brief_is_kept_and_nothing_is_filed() {
+  new_home
+  mkdir -p "$HOME_DIR/data/brain-observer-20261110"
+  echo kept > "$HOME_DIR/data/brain-observer-20261110/brief.md"
+  run_dispatch 0 FM_OBSERVER_TODAY=2026-11-10
+  assert_equals 0 "$RC" "existing brief exits 0 (got: $OUT)"
+  assert_equals 0 "$(task_count)" "existing brief files nothing"
+  assert_equals kept "$(cat "$HOME_DIR/data/brain-observer-20261110/brief.md")" "existing brief untouched"
+  assert_equals "2026-11-10" "$(cat "$HOME_DIR/state/observer-dispatch.last")" "ledger restored"
+  pass "existing brief: kept, nothing filed"
+}
+
 fm_test_run \
   test_gate_closed_files_nothing \
   test_gate_open_files_one_tagged_scout_task \
@@ -154,4 +166,5 @@ fm_test_run \
   test_daily_proposal_cap \
   test_missing_command_files_nothing \
   test_gate_error_files_nothing_and_fails \
-  test_cap_check_failure_files_nothing_and_fails
+  test_cap_check_failure_files_nothing_and_fails \
+  test_existing_brief_is_kept_and_nothing_is_filed
