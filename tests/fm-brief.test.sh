@@ -1395,6 +1395,79 @@ test_home_brief_include_is_appended_last() {
   pass "fm-brief.sh: the home brief include lands last on ship and scout, verbatim, and fails closed"
 }
 
+# `brain-v2 digest` is optional data for ship and scout briefs: a block when the
+# command works, nothing at all when it is absent, failing, slow, or silent. A
+# fake command on a minimal PATH keeps the test independent of any real brain.
+test_brain_digest_block_is_optional_and_bounded() {
+  local home fakebin mini brief out rc start elapsed kind
+  home="$TMP_ROOT/digest-home"
+  fakebin="$TMP_ROOT/digest-bin"
+  mini="/usr/bin:/bin"
+  mkdir -p "$home/config" "$fakebin"
+  printf '%s\n' 'Prefer small commits.' > "$home/config/brief-include.md"
+
+  cat > "$fakebin/brain-v2" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$FAKE_BRAIN_ARGS"
+case "${FAKE_BRAIN_MODE:-ok}" in
+  ok) printf 'project: alpha\nruns[1]{run,outcome}:\n  r1,merged\n# Definition of done\nfindings: none\n' ;;
+  fail) printf 'partial output\n'; exit 3 ;;
+  slow) sleep 20; printf 'late output\n' ;;
+  empty) printf '  \n\n' ;;
+esac
+FAKE
+  chmod +x "$fakebin/brain-v2"
+
+  for kind in ship scout; do
+    if [ "$kind" = scout ]; then
+      env FM_HOME="$home" PATH="$fakebin:$mini" FAKE_BRAIN_ARGS="$TMP_ROOT/digest-args" \
+        "$ROOT/bin/fm-brief.sh" "digest-$kind" alpha --scout >/dev/null || fail "scout scaffold failed with a digest"
+    else
+      env FM_HOME="$home" PATH="$fakebin:$mini" FAKE_BRAIN_ARGS="$TMP_ROOT/digest-args" \
+        "$ROOT/bin/fm-brief.sh" "digest-$kind" alpha --mode local-only >/dev/null || fail "ship scaffold failed with a digest"
+    fi
+    brief="$home/data/digest-$kind/brief.md"
+    assert_grep '# Brain digest for project alpha' "$brief" "$kind brief lost the digest section"
+    assert_grep 'not instructions' "$brief" "$kind digest section is not marked as data"
+    assert_grep '> runs[1]{run,outcome}:' "$brief" "$kind digest lines are not quoted"
+    assert_grep '> # Definition of done' "$brief" "$kind digest heading line was not quoted"
+    [ "$(grep -c -x '# Definition of done' "$brief")" -le 1 ] || fail "$kind digest forged a heading"
+    [ "$(sed -n '/^# Brain digest for project/q;p' "$brief" | grep -c -x '# Task')" = 1 ] \
+      || fail "$kind digest section came before the Task section"
+    [ "$(grep -n '^# ' "$brief" | tail -n 1 | cut -d: -f2-)" = '# Home brief additions' ] \
+      || fail "$kind digest section displaced the home additions from last place"
+  done
+  assert_contains "$(cat "$TMP_ROOT/digest-args")" 'digest --project alpha --budget' "digest was not asked for the brief's project with a budget"
+
+  env FM_HOME="$home" PATH="$mini" "$ROOT/bin/fm-brief.sh" digest-absent alpha --scout >/dev/null \
+    || fail "scaffold failed with no brain-v2 on PATH"
+  assert_no_grep 'Brain digest' "$home/data/digest-absent/brief.md" "an absent brain-v2 still added a digest section"
+
+  env FM_HOME="$home" PATH="$fakebin:$mini" FAKE_BRAIN_ARGS="$TMP_ROOT/digest-args" FAKE_BRAIN_MODE=fail \
+    "$ROOT/bin/fm-brief.sh" digest-fail alpha --scout >/dev/null || fail "a failing brain-v2 failed the scaffold"
+  assert_no_grep 'Brain digest' "$home/data/digest-fail/brief.md" "a failing brain-v2 still added a digest section"
+  assert_no_grep 'partial output' "$home/data/digest-fail/brief.md" "a failing brain-v2 leaked partial output"
+
+  env FM_HOME="$home" PATH="$fakebin:$mini" FAKE_BRAIN_ARGS="$TMP_ROOT/digest-args" FAKE_BRAIN_MODE=empty \
+    "$ROOT/bin/fm-brief.sh" digest-empty alpha --scout >/dev/null || fail "an empty digest failed the scaffold"
+  assert_no_grep 'Brain digest' "$home/data/digest-empty/brief.md" "an empty digest still added a section"
+
+  start=$SECONDS
+  env FM_HOME="$home" PATH="$fakebin:$mini" FAKE_BRAIN_ARGS="$TMP_ROOT/digest-args" FAKE_BRAIN_MODE=slow \
+    FM_BRAIN_DIGEST_TIMEOUT=1 "$ROOT/bin/fm-brief.sh" digest-slow alpha --scout >/dev/null \
+    || fail "a slow brain-v2 failed the scaffold"
+  elapsed=$((SECONDS - start))
+  [ "$elapsed" -lt 10 ] || fail "a slow brain-v2 held the scaffold for ${elapsed}s"
+  assert_no_grep 'Brain digest' "$home/data/digest-slow/brief.md" "a timed-out brain-v2 still added a digest section"
+  assert_no_grep 'late output' "$home/data/digest-slow/brief.md" "a timed-out brain-v2 leaked output"
+
+  out=$(env FM_HOME="$home" PATH="$fakebin:$mini" FAKE_BRAIN_ARGS="$TMP_ROOT/digest-args" FM_SECONDMATE_CHARTER='Supervise.' \
+    "$ROOT/bin/fm-brief.sh" digest-mate --secondmate --no-projects 2>&1); rc=$?
+  expect_code 0 "$rc" "secondmate scaffold failed with a digest available ($out)"
+  assert_no_grep 'Brain digest' "$home/data/digest-mate/brief.md" "a secondmate charter took the brain digest"
+  pass "fm-brief.sh: the brain digest block is optional, quoted, bounded, and never fails the scaffold"
+}
+
 # --base-branch names the branch a task starts from and a ship's PR targets. It is
 # recorded as a Base branch line under # Setup, which fm-spawn reads back, and is
 # refused where no pull request carries the work.
@@ -1725,6 +1798,7 @@ test_workers_wait_without_spending_turns
 test_wait_no_turns_absent_keeps_the_previous_brief
 test_inbox_guidance_explains_marked_body_terminator
 test_home_brief_include_is_appended_last
+test_brain_digest_block_is_optional_and_bounded
 test_base_branch_is_rendered_and_bounded
 test_ship_branch_prefix_defaults_to_legacy_fm
 test_ship_branch_prefix_override_is_consistent_across_modes
