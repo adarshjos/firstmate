@@ -137,13 +137,43 @@ test_gate_error_files_nothing_and_fails() {
 test_cap_check_failure_files_nothing_and_fails() {
   new_home
   mkdir -p "$TMP_ROOT/brokenbin"
-  printf '#!/usr/bin/env bash\nexit 1\n' > "$TMP_ROOT/brokenbin/tasks-axi"
+  printf '#!/usr/bin/env bash\necho "backlog unreadable: bad header" >&2\necho "second stderr line" >&2\nexit 1\n' > "$TMP_ROOT/brokenbin/tasks-axi"
   chmod +x "$TMP_ROOT/brokenbin/tasks-axi"
   run_dispatch 0 PATH="$TMP_ROOT/brokenbin:$FAKEBIN:$PATH"
   assert_equals 1 "$RC" "a failed cap check fails visibly (got: $OUT)"
   assert_contains "$OUT" "daily cap" "error names the cap check"
+  assert_contains "$OUT" "backlog unreadable: bad header" "error keeps the helper's first stderr line"
+  assert_not_contains "$OUT" "second stderr line" "error keeps only the first stderr line"
   assert_absent "$HOME_DIR/state/observer-dispatch.last" "failed cap check records no dispatch day"
   pass "cap check failure: nothing filed, exit 1"
+}
+
+test_missing_tasks_axi_names_the_placeholder() {
+  new_home
+  local bare="$TMP_ROOT/barebin" tool
+  mkdir -p "$bare"
+  for tool in bash env dirname awk date mkdir rm cat head mktemp; do
+    ln -sf "$(command -v "$tool")" "$bare/$tool"
+  done
+  ln -sf "$FAKEBIN/brain-v2" "$bare/brain-v2"
+  PATH="$bare" command -v tasks-axi >/dev/null && fail "fixture: tasks-axi is still on the fake PATH"
+  OUT=$(env FM_HOME="$HOME_DIR" PATH="$bare" FAKE_BRAIN_RC=0 FAKE_BRAIN_LOG="$HOME_DIR/brain.log" \
+    "$(command -v bash)" "$ROOT/bin/fm-observer-dispatch.sh" 2>&1)
+  RC=$?
+  assert_equals 1 "$RC" "missing tasks-axi fails visibly (got: $OUT)"
+  assert_contains "$OUT" "tasks-axi is not on PATH" "error names the cause"
+  assert_contains "$OUT" "__NODE_BIN__" "error names the plist placeholder"
+  assert_absent "$HOME_DIR/state/observer-dispatch.last" "missing tasks-axi records no dispatch day"
+  pass "tasks-axi absent: hint names __NODE_BIN__, exit 1"
+}
+
+test_plist_template_renders_without_placeholders() {
+  local template="$ROOT/docs/examples/observer-dispatch/com.firstmate.observer-dispatch.plist.template" rendered
+  rendered=$(sed -e 's|__FM_ROOT__|/fm/root|g' -e 's|__FM_HOME__|/fm/home|g' \
+    -e 's|__HOME__|/home/op|g' -e 's|__NODE_BIN__|/node/bin|g' "$template")
+  assert_not_contains "$rendered" "__" "no placeholder is left after the four substitutions"
+  assert_contains "$rendered" "<string>/node/bin:" "the node tools folder leads the PATH"
+  pass "plist template: four substitutions leave no placeholder"
 }
 
 test_existing_brief_is_kept_and_nothing_is_filed() {
@@ -167,4 +197,6 @@ fm_test_run \
   test_missing_command_files_nothing \
   test_gate_error_files_nothing_and_fails \
   test_cap_check_failure_files_nothing_and_fails \
+  test_missing_tasks_axi_names_the_placeholder \
+  test_plist_template_renders_without_placeholders \
   test_existing_brief_is_kept_and_nothing_is_filed

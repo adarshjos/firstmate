@@ -1849,6 +1849,19 @@ It never spawns a worker: the normal supervision flow dispatches the queued task
 A closed gate, a missing `brain-v2`, a day already dispatched, or three proposals already filed today files nothing and exits 0.
 `FM_OBSERVER_REPO` (default `dotfiles-live`) names the repo the scout works on, and `bin/fm-observer-dispatch.sh`'s header owns the rest.
 `docs/examples/observer-dispatch/` holds a launchd plist template; installing and loading it is the operator's choice.
+launchd starts with a short `PATH`, so the template has four placeholders: `__FM_ROOT__`, `__FM_HOME__`, `__HOME__` and `__NODE_BIN__`.
+`__NODE_BIN__` is the directory of `tasks-axi`, which the other three do not cover.
+Fill all four in one step:
+
+```sh
+sed -e "s|__FM_ROOT__|$FM_ROOT|g" -e "s|__FM_HOME__|$FM_HOME|g" -e "s|__HOME__|$HOME|g" \
+  -e "s|__NODE_BIN__|$(dirname "$(command -v tasks-axi)")|g" \
+  docs/examples/observer-dispatch/com.firstmate.observer-dispatch.plist.template \
+  > ~/Library/LaunchAgents/com.firstmate.observer-dispatch.plist
+```
+
+Run it again after a node upgrade moves `tasks-axi`.
+Without the folder on `PATH`, the script exits 1 and its message names `__NODE_BIN__`.
 
 ## Home branch prompt include (config/branch-prompt-include.md)
 

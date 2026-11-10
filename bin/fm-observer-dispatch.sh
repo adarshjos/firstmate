@@ -23,8 +23,13 @@
 #     and with none left the script files nothing.
 #
 # Exit codes: 0 gate closed, capped, already done today, filed, or brain-v2
-# absent; 1 unexpected gate exit, a failed cap check, or a filing failure (a failed
-# filing is rolled back, so the next run retries).
+# absent; 1 unexpected gate exit, tasks-axi missing from PATH, a failed cap check
+# (the message keeps the first stderr line of the failed list call), or a filing
+# failure (a failed filing is rolled back, so the next run retries).
+#
+# launchd starts with a short PATH. The plist template's __NODE_BIN__ placeholder
+# must hold the directory of `command -v tasks-axi`; docs/configuration.md has the
+# command that fills it.
 #
 # Environment:
 #   FM_HOME                  firstmate home (default: the code root)
@@ -78,23 +83,32 @@ case "$gate" in
   *) echo "observer-dispatch: $BRAIN observe gate failed with exit $gate" >&2; exit 1 ;;
 esac
 
+if ! command -v tasks-axi >/dev/null 2>&1; then
+  echo "observer-dispatch: tasks-axi is not on PATH; set the __NODE_BIN__ placeholder in the launchd plist to the directory of \`command -v tasks-axi\` (see docs/configuration.md)" >&2
+  exit 1
+fi
+
 # The default list omits done tasks, so count them in a second pass.
 count_proposals() {
-  local state_args out total=0 n
+  local state_args out total=0 n errf reason
+  errf=$(mktemp) || return 1
   for state_args in "" "--state done"; do
     # shellcheck disable=SC2086
-    out=$("$SCRIPT_DIR/fm-tasks-axi.sh" list $state_args --fields body,created 2>/dev/null) || return 1
+    out=$("$SCRIPT_DIR/fm-tasks-axi.sh" list $state_args --fields body,created 2>"$errf") || {
+      reason=$(head -n 1 "$errf")
+      rm -f "$errf"
+      echo "observer-dispatch: could not list tasks to check the daily cap${reason:+: $reason}" >&2
+      return 1
+    }
     n=$(printf '%s\n' "$out" | awk -F, -v tag="$TAG" -v day="$TODAY" \
       'index($0, tag) && $3 != "scout" && $NF == day { n++ } END { print n + 0 }')
     total=$((total + n))
   done
+  rm -f "$errf"
   printf '%s\n' "$total"
 }
 
-proposals=$(count_proposals) || {
-  echo "observer-dispatch: could not list tasks to check the daily cap" >&2
-  exit 1
-}
+proposals=$(count_proposals) || exit 1
 remaining=$((MAX_PROPOSALS - proposals))
 if [ "$remaining" -le 0 ]; then
   exit 0
