@@ -1088,17 +1088,18 @@ test_ship_and_scout_teach_validation_round_pause() {
 }
 
 test_worker_decision_lines_carry_a_key() {
-  local home kind mode id brief
+  local home kind id brief
+  local -a kind_flags
   home="$TMP_ROOT/decision-key-home"
   mkdir -p "$home/data" "$home/config"
 
   for kind in ship-no-mistakes ship-local-only scout; do
     id="brief-decision-key-$kind"
     case "$kind" in
-      scout) FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --scout >/dev/null 2>&1 ;;
-      *) mode=${kind#ship-}
-         FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --mode "$mode" >/dev/null 2>&1 ;;
+      scout) kind_flags=(--scout) ;;
+      *) kind_flags=(--mode "${kind#ship-}") ;;
     esac
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate "${kind_flags[@]}" >/dev/null 2>&1
     brief="$home/data/$id/brief.md"
     assert_grep 'needs-decision [key=<slug>] [at=<epoch>]: {summary of options}' "$brief" \
       "$kind brief does not tell the worker to key its needs-decision line"
