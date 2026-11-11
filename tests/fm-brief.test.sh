@@ -1087,6 +1087,37 @@ test_ship_and_scout_teach_validation_round_pause() {
   pass "fm-brief.sh: ship and scout scaffolds declare a validation-round pause once, then hold it"
 }
 
+test_worker_decision_lines_carry_a_key() {
+  local home kind mode id brief
+  home="$TMP_ROOT/decision-key-home"
+  mkdir -p "$home/data" "$home/config"
+
+  for kind in ship-no-mistakes ship-local-only scout; do
+    id="brief-decision-key-$kind"
+    case "$kind" in
+      scout) FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --scout >/dev/null 2>&1 ;;
+      *) mode=${kind#ship-}
+         FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --mode "$mode" >/dev/null 2>&1 ;;
+    esac
+    brief="$home/data/$id/brief.md"
+    assert_grep 'needs-decision [key=<slug>] [at=<epoch>]: {summary of options}' "$brief" \
+      "$kind brief does not tell the worker to key its needs-decision line"
+    assert_grep 'blocked [key=<slug>] [at=<epoch>]: {why}' "$brief" \
+      "$kind brief does not tell the worker to key its blocked line"
+    assert_grep "Write \`[key=<slug>]\` on every \`needs-decision\` and \`blocked\` line you open" "$brief" \
+      "$kind brief lost the keyed-decision-line rule"
+    assert_grep 'never rename it' "$brief" \
+      "$kind brief does not warn against unstable slugs"
+    assert_grep "a bare \`resolved\` line never closes a keyed one" "$brief" \
+      "$kind brief does not warn that a bare resolved line leaves a keyed line open"
+    assert_grep 'resolved [key=<slug>] [at=<epoch>]: {how it cleared}' "$brief" \
+      "$kind brief does not tell the worker to close its own line with the same key"
+    assert_no_grep 'if you opened it with one' "$brief" \
+      "$kind brief still makes the decision key optional"
+  done
+  pass "fm-brief.sh: ship and scout briefs key every needs-decision and blocked line"
+}
+
 test_scout_and_secondmate_load_decision_hold_policy() {
   local home scout charter
   home="$TMP_ROOT/decision-policy-home"
@@ -1793,6 +1824,7 @@ test_secondmate_marked_request_reporting_contract
 test_secondmate_directory_paths_are_absolute_and_output_is_stable
 test_pause_verb_override_renders_all_brief_scaffolds
 test_ship_and_scout_teach_validation_round_pause
+test_worker_decision_lines_carry_a_key
 test_scout_and_secondmate_load_decision_hold_policy
 test_scout_completion_write_exception_is_task_scoped
 test_scout_and_secondmate_scaffold

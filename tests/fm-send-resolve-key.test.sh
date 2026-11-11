@@ -156,6 +156,31 @@ test_answer_send_closes_open_decision() {
   pass "fm-send --resolve-key: the answer send itself closes the open decision"
 }
 
+# A worker line with no [key=...] opens the key "default": the answer closes it
+# through --resolve-key default, and a keyed line is not touched by that key.
+test_keyless_line_closes_with_default_key() {
+  local dir fb log home rc out
+  dir="$TMP_ROOT/keyless-default"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"
+  home=$(setup_home keyless-default)
+  fm_write_meta "$home/state/t1.meta" "window=sess:fm-t1" "kind=ship"
+  printf 'needs-decision: pick REST or RPC\n' > "$home/state/t1.status"
+
+  out=$(drain_out "$home")
+  printf '%s' "$out" | grep -F 'OPEN DECISIONS' >/dev/null \
+    || fail "precondition: the keyless decision should list as open"
+
+  run_send "$fb" "$home" "$log" t1 --resolve-key default "go with REST"; rc=$?
+  expect_code 0 "$rc" "--resolve-key default should answer a keyless decision"
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=default]: answered: go with REST' \
+    || fail "fm-send did not close the keyless decision:"$'\n'"$(cat "$home/state/t1.status")"
+  out=$(drain_out "$home")
+  if printf '%s' "$out" | grep -F 'OPEN DECISIONS' >/dev/null; then
+    fail "the keyless decision still lists as open after the default-key answer: $out"
+  fi
+  pass "fm-send --resolve-key default: closes a keyless decision"
+}
+
 # The answerer's close is this home's own bookkeeping: it must not re-wake the
 # session that wrote it, while any other writer's later line on the same task
 # still must. Both directions are read through the production seen-signature
@@ -1170,6 +1195,7 @@ test_refusal_keyed_resend_keeps_the_accepted_keys() {
 }
 
 test_answer_send_closes_open_decision
+test_keyless_line_closes_with_default_key
 test_answer_close_is_self_announced
 test_separate_resolve_key_answers_do_not_rewake
 test_listed_key_closes_a_trailing_token_blocker
