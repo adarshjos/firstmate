@@ -115,3 +115,75 @@ record_hygiene_report() {
     ')
   fi
 }
+
+# Retire the sibling records that name a pool slot whose owner claim gives it to
+# <holder-id>. The claim is the one proof of who holds a slot, so with no claim,
+# a foreign claim, or an unreadable one nothing is retired. Only a non-secondmate
+# record in <state-dir> naming the slot in worktree= is retirable; any other
+# record there naming it (a secondmate, or a home= match) makes this return 1
+# before anything moves. Records in other homes are never read here. A lock or move
+# failure part way leaves the siblings already retired in place. Retiring moves the
+# record to <data-dir>/<id>/retired-slot[.N].meta and touches no process, copy,
+# claim, or status log. Returns 0 when every sibling was retired.
+record_hygiene_retire_duplicate_slot() {  # <slot> <holder-id> <state-dir> <data-dir>
+  local slot=$1 holder=$2 state=$3 data=$4
+  local meta id path field lock status recheck
+  local -a retire=()
+  slot=$(CDPATH='' cd -P -- "$slot" 2>/dev/null && pwd -P) || return 1
+  fm_treehouse_slot_owner_state "$slot" "$holder"
+  [ "$FM_TREEHOUSE_SLOT_OWNER" = mine ] || return 1
+  for meta in "$state"/*.meta; do
+    [ -f "$meta" ] && [ ! -L "$meta" ] || continue
+    id=${meta##*/}
+    id=${id%.meta}
+    [ "$id" != "$holder" ] || continue
+    for field in worktree home; do
+      path=$(fm_meta_get "$meta" "$field")
+      [ -n "$path" ] || continue
+      [ "$(CDPATH='' cd -P -- "$path" 2>/dev/null && pwd -P)" = "$slot" ] || continue
+      if [ "$field" != worktree ] || [ "$(fm_meta_get "$meta" kind)" = secondmate ]; then
+        return 1
+      fi
+      case "$id" in ''|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+      retire+=("$id")
+      break
+    done
+  done
+  for id in ${retire[@]+"${retire[@]}"}; do
+    lock=$(fm_meta_lock_path "$state/$id.meta") || return 1
+    fm_lock_try_acquire "$lock" || return 1
+    status=1
+    # Re-prove under the lock: the claim and the record were read before it.
+    fm_treehouse_slot_owner_state "$slot" "$holder"
+    recheck=$(fm_meta_get "$state/$id.meta" worktree)
+    if [ "$FM_TREEHOUSE_SLOT_OWNER" = mine ] && [ -n "$recheck" ] \
+      && [ "$(fm_meta_get "$state/$id.meta" kind)" != secondmate ] \
+      && [ "$(CDPATH='' cd -P -- "$recheck" 2>/dev/null && pwd -P)" = "$slot" ]; then
+      status=0
+      _record_hygiene_archive_slot_record "$state/$id.meta" "$data/$id" || status=1
+    fi
+    fm_lock_release "$lock"
+    [ "$status" -eq 0 ] || return 1
+    echo "warning: task $id's record named pool slot $slot, which task $holder claims; $id's record was retired to $FM_RECORD_HYGIENE_ARCHIVE and no process, copy, or claim was touched." >&2
+  done
+  return 0
+}
+
+# Move <meta> to the first free <dir>/retired-slot[.N].meta, setting
+# FM_RECORD_HYGIENE_ARCHIVE. Caller holds the record's lock.
+_record_hygiene_archive_slot_record() {  # <meta> <dir>
+  local meta=$1 dir=$2 archive n=0
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
+  if [ -e "$dir" ]; then
+    [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+  fi
+  mkdir -p -- "$dir" || return 1
+  archive=$dir/retired-slot.meta
+  while [ -e "$archive" ] || [ -L "$archive" ]; do
+    n=$((n + 1))
+    archive=$dir/retired-slot.$n.meta
+  done
+  mv -n -- "$meta" "$archive" || return 1
+  [ ! -e "$meta" ] || return 1
+  FM_RECORD_HYGIENE_ARCHIVE=$archive
+}

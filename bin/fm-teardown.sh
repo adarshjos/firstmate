@@ -135,6 +135,12 @@
 # owner claim (below) names another task: this teardown is then records-only and
 # touches nothing under the slot, so the scan is skipped rather than stranding
 # the stale record and, with it, the claimant's own teardown.
+# The converse repairs: when the claim names THIS task, a sibling record in this
+# home that names the slot is the stale one, so teardown first retires it
+# (bin/fm-record-hygiene-lib.sh's record_hygiene_retire_duplicate_slot) and then
+# runs the scan. A sibling the retirement cannot settle - another home's record,
+# a secondmate home, or any slot without a readable claim for this task - still
+# refuses.
 # That scan alone cannot prove THIS record is the current owner, because the task
 # that took the slot next may leave no record it can reach - its own worker may
 # have exited and its record been cleaned up, or it may live in a home this
@@ -406,6 +412,7 @@ for _teardown_source in \
   fm-nm-run-lib.sh \
   fm-dod-lib.sh \
   fm-wake-lib.sh \
+  fm-record-hygiene-lib.sh \
   fm-path-lib.sh \
   fm-lease-lib.sh
 do
@@ -561,6 +568,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 }
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-record-hygiene-lib.sh
+. "$SCRIPT_DIR/fm-record-hygiene-lib.sh"
 # Supervision lease guard: post-landing cleanup is overlap territory between
 # the two Pi supervision actors; refuse while the OTHER actor holds this
 # task's live lease (contract: bin/fm-lease-lib.sh; no-op in homes without
@@ -2764,8 +2773,8 @@ collect_local_firstmate_states() {
   TREEHOUSE_OWNER_STATES=("${FM_LOCAL_FIRSTMATE_STATES[@]}")
 }
 
-require_exclusive_worktree_slot_record() {
-  local record_meta=$1 record_id=$2 record_state=$3 worktree=$4
+require_exclusive_worktree_slot_record() {  # <meta> <id> <state-dir> <worktree> [repair]
+  local record_meta=$1 record_id=$2 record_state=$3 worktree=$4 repair=${5:-}
   local slot state_dir other other_id field other_path other_slot
   slot=$(canonical_existing_dir "$worktree") || return 0
   # A slot whose owner claim names another task was reassigned, so this record's
@@ -2774,6 +2783,11 @@ require_exclusive_worktree_slot_record() {
   # block the claimant's own teardown behind it.
   fm_treehouse_slot_owner_state "$slot" "$record_id"
   [ "$FM_TREEHOUSE_SLOT_OWNER" != other ] || return 0
+  # Only the task's own teardown repairs; the descendant validation pass stays
+  # read-only. Whatever the repair cannot settle falls through to the refusal.
+  if [ "$repair" = repair ] && [ "$FM_TREEHOUSE_SLOT_OWNER" = mine ]; then
+    record_hygiene_retire_duplicate_slot "$slot" "$record_id" "$record_state" "$DATA" || true
+  fi
   collect_local_firstmate_states "$record_state" || return 1
   for state_dir in "${TREEHOUSE_OWNER_STATES[@]}"; do
     for other in "$state_dir"/*.meta; do
@@ -2801,7 +2815,7 @@ require_exclusive_worktree_slot_record() {
 require_exclusive_task_worktree_slot() {
   local slot
   slot=$(teardown_live_slot_path) || return 0
-  require_exclusive_worktree_slot_record "$META" "$ID" "$STATE" "$slot"
+  require_exclusive_worktree_slot_record "$META" "$ID" "$STATE" "$slot" repair
 }
 
 # Positive slot ownership, read from the claim the task that took the slot wrote
