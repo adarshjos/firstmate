@@ -3199,17 +3199,42 @@ unknown_alive_stale_bound() {  # <window> <task>
 }
 
 unknown_alive_progressing() {  # <task>
-  local task=$1 anchor cutoff stamp rc=1
-  [ "$(age_of "$STATE/$task.status")" -lt "$STALE_ESCALATE_SECS" ] && return 0
-  cutoff=$(( $(date +%s) - STALE_ESCALATE_SECS ))
-  stamp=$(TZ=UTC0 date -d "@$cutoff" +%Y%m%d%H%M.%S 2>/dev/null) \
-    || stamp=$(TZ=UTC0 date -r "$cutoff" +%Y%m%d%H%M.%S 2>/dev/null) \
-    || return 1
-  anchor=$(mktemp "$STATE/.unknown-alive-anchor.XXXXXX") || return 1
-  TZ=UTC0 touch -t "$stamp" "$anchor" \
-    && crew_worktree_written_since "$task" "$STATE" "$anchor" && rc=0
-  rm -f "$anchor"
-  return "$rc"
+  local task=$1 now=${FM_NOW:-} status_m
+  case "$now" in ''|*[!0-9]*) fm_epoch_seconds_to now ;; esac
+  status_m=$(stat_mtime "$STATE/$task.status") || status_m=0
+  [ "$status_m" -le "$now" ] && [ $(( now - status_m )) -lt "$STALE_ESCALATE_SECS" ] && return 0
+  worktree_written_after_epoch "$task" $(( now - STALE_ESCALATE_SECS ))
+}
+
+# Same probe, guards and bounds as crew_worktree_written_since, with the cutoff
+# as an epoch instead of an anchor file: find -newermt "@<epoch>" needs no file
+# whose time was set. Keep the two in step.
+worktree_written_after_epoch() {  # <task> <epoch>
+  local id=$1 cutoff=$2 meta wt kind name hit bound
+  local -a names=() prune=()
+  meta="$STATE/$id.meta"
+  wt=$(grep '^worktree=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+  [ -n "$wt" ] && [ -d "$wt" ] || return 1
+  kind=$(grep '^kind=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+  [ "$kind" != secondmate ] || return 1
+  if [ -e "$wt/.fm-secondmate-home" ] || [ -L "$wt/.fm-secondmate-home" ]; then
+    return 1
+  fi
+  read -r -a names <<< "$FM_WORKTREE_WRITE_PRUNE"
+  for name in ${names[@]+"${names[@]}"}; do
+    [ "${#prune[@]}" -eq 0 ] || prune+=( -o )
+    prune+=( -name "$name" )
+  done
+  bound=$FM_WORKTREE_WRITE_TIMEOUT
+  case "$bound" in ''|*[!0-9]*|0) bound=10 ;; esac
+  if [ "${#prune[@]}" -gt 0 ]; then
+    hit=$(fm_run_timed "$bound" find "$wt" -xdev -maxdepth "$FM_WORKTREE_WRITE_MAXDEPTH" \
+      \( "${prune[@]}" \) -prune -o -type f -newermt "@$cutoff" -print -quit 2>/dev/null || true)
+  else
+    hit=$(fm_run_timed "$bound" find "$wt" -xdev -maxdepth "$FM_WORKTREE_WRITE_MAXDEPTH" \
+      -type f -newermt "@$cutoff" -print -quit 2>/dev/null || true)
+  fi
+  [ -n "$hit" ]
 }
 
 # Check and heartbeat cadence must survive actionable exits and restarts: the
