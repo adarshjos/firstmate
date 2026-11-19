@@ -869,6 +869,35 @@ fm_dod_local_done_head() {  # <meta>
   case ${#value} in 40|64) printf '%s\n' "$value" ;; *) return 1 ;; esac
 }
 
+# Compare a head bound earlier with a head seen now. Prints same (identical
+# commit), patch-equal (new head fast-forwards base and carries the same
+# `git patch-id --stable` as the bound head's changes since its fork point), or
+# changed. Exit 0 means the comparison ran; an unresolvable revision prints
+# changed and returns 1.
+fm_head_bind() {  # <repo> <bound-head> <new-head> <base>
+  local repo=$1 bound new base fork bound_id new_id
+  bound=$(git -C "$repo" rev-parse --verify --quiet "$2^{commit}") || { echo changed; return 1; }
+  new=$(git -C "$repo" rev-parse --verify --quiet "$3^{commit}") || { echo changed; return 1; }
+  base=$(git -C "$repo" rev-parse --verify --quiet "$4^{commit}") || { echo changed; return 1; }
+  if [ "$bound" = "$new" ]; then
+    echo same
+    return 0
+  fi
+  git -C "$repo" merge-base --is-ancestor "$base" "$new" || { echo changed; return 0; }
+  fork=$(git -C "$repo" merge-base "$base" "$bound") || { echo changed; return 0; }
+  bound_id=$(fm_head_bind_patch_id "$repo" "$fork" "$bound")
+  new_id=$(fm_head_bind_patch_id "$repo" "$base" "$new")
+  if [ -n "$bound_id" ] && [ "$bound_id" = "$new_id" ]; then
+    echo patch-equal
+  else
+    echo changed
+  fi
+}
+
+fm_head_bind_patch_id() {  # <repo> <from> <to>
+  git -C "$1" diff --binary --no-ext-diff --no-textconv --no-color "$2" "$3" | git -C "$1" patch-id --stable | cut -d' ' -f1
+}
+
 # Latch the head before reporting readiness, not at landing time. Snapshot
 # callers may supply captured meta; compare it with the live record under the
 # existing control/meta locks before publishing to the live owner only. A caller

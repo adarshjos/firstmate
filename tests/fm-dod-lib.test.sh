@@ -830,6 +830,88 @@ test_external_dod_renders_the_adapter
 test_external_review_done_without_backup_is_accepted_on_the_url
 test_external_review_done_with_backup_needs_the_copy
 
+head_bind_fixture() {  # <name>: repo with main plus a feature branch holding one commit
+  HB_REPO="$TMP_ROOT/$1"
+  fm_git_init_commit "$HB_REPO"
+  git -C "$HB_REPO" checkout -q -b feature
+  printf 'feature\n' > "$HB_REPO/feature.txt"
+  git -C "$HB_REPO" add feature.txt
+  git -C "$HB_REPO" commit -q -m 'add feature'
+  HB_BOUND=$(git -C "$HB_REPO" rev-parse HEAD)
+  git -C "$HB_REPO" checkout -q main
+}
+
+head_bind_advance_main() {  # commit an unrelated file on main
+  printf 'other\n' > "$HB_REPO/other.txt"
+  git -C "$HB_REPO" add other.txt
+  git -C "$HB_REPO" commit -q -m 'advance main'
+}
+
+head_bind_rebase_feature() {  # advance main, then rebase feature onto it and stay on feature
+  head_bind_advance_main
+  git -C "$HB_REPO" checkout -q feature
+  git -C "$HB_REPO" rebase -q main
+}
+
+test_head_bind_same_head() {
+  head_bind_fixture hb-same
+  [ "$(fm_head_bind "$HB_REPO" "$HB_BOUND" "$HB_BOUND" main)" = same ] \
+    || fail "an unchanged head was not reported as same"
+  pass "head bind: the same head is same"
+}
+
+test_head_bind_clean_rebase_is_patch_equal() {
+  local new
+  head_bind_fixture hb-rebase
+  head_bind_rebase_feature
+  new=$(git -C "$HB_REPO" rev-parse HEAD)
+  [ "$new" != "$HB_BOUND" ] || fail "fixture rebase did not rewrite the head"
+  [ "$(fm_head_bind "$HB_REPO" "$HB_BOUND" "$new" main)" = patch-equal ] \
+    || fail "a clean rebase of the same patch was not patch-equal"
+  pass "head bind: a clean rebase of the same patch is patch-equal"
+}
+
+test_head_bind_edited_patch_is_changed() {
+  local new
+  head_bind_fixture hb-edit
+  head_bind_rebase_feature
+  printf 'edited\n' >> "$HB_REPO/feature.txt"
+  git -C "$HB_REPO" commit -q -a --amend --no-edit
+  new=$(git -C "$HB_REPO" rev-parse HEAD)
+  [ "$(fm_head_bind "$HB_REPO" "$HB_BOUND" "$new" main)" = changed ] \
+    || fail "an edited patch was not reported as changed"
+  pass "head bind: an edited patch is changed"
+}
+
+test_head_bind_non_fast_forward_is_changed() {
+  local new
+  head_bind_fixture hb-nonff
+  git -C "$HB_REPO" checkout -q -b rewritten feature
+  git -C "$HB_REPO" commit -q --amend --no-edit --date '2020-01-01T00:00:00Z'
+  new=$(git -C "$HB_REPO" rev-parse HEAD)
+  git -C "$HB_REPO" checkout -q main
+  head_bind_advance_main
+  [ "$(fm_head_bind "$HB_REPO" "$HB_BOUND" "$new" main)" = changed ] \
+    || fail "a head that does not fast-forward base was not changed"
+  pass "head bind: a non-fast-forward head is changed"
+}
+
+test_head_bind_unknown_head_is_changed() {
+  local out rc
+  head_bind_fixture hb-unknown
+  out=$(fm_head_bind "$HB_REPO" "$HB_BOUND" 0123456789abcdef0123456789abcdef01234567 main)
+  rc=$?
+  [ "$out" = changed ] || fail "an unknown head was not reported as changed"
+  [ "$rc" -eq 1 ] || fail "an unknown head did not return 1 (exit $rc)"
+  pass "head bind: an unknown head is changed with exit 1"
+}
+
+test_head_bind_same_head
+test_head_bind_clean_rebase_is_patch_equal
+test_head_bind_edited_patch_is_changed
+test_head_bind_non_fast_forward_is_changed
+test_head_bind_unknown_head_is_changed
+
 test_worker_role_names_skill_and_fallback_file
 
 echo "all fm-dod-lib tests passed"
