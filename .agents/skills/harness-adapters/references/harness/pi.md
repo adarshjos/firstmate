@@ -17,7 +17,10 @@ Verified on 2026-07-27 with Pi and Pi-signed 0.82.0 unless a fact gives another 
 | Model discovery | Run the selected executable as `<executable> --list-models [search]`; Pi's installed `docs/models.md` owns how built-in, extension-registered, and custom provider/model entries reach that list. |
 
 Native Codex sessions may request `ultra` through the native extension flag described by `../../../bin/fm-spawn.sh`; it is separate from Pi's thinking levels.
-Pi has no permission system, so workers are always autonomous.
+A Pi worker loads every package in the Pi settings, and the `pi-permission-system` add-on can ask before sub-agent calls, outside-tool calls, and wrapped shell commands such as `bash -c`.
+A worker that waits on such a prompt stalls, because nobody answers it.
+Unattended workers therefore need a policy that never asks: shell and file tools allowed, sub-agents and outside tools refused.
+A separate task builds that policy, and until it lands an unattended worker can stall on a prompt.
 Fullscreen can bury steering messages by rewriting scrollback, so Firstmate avoids it when the installed CLI supports the override.
 `../../../bin/fm-spawn.sh --help` owns the executable-pinning and version-safe launch mechanics.
 
