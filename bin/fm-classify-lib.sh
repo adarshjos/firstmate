@@ -2341,8 +2341,10 @@ status_open_activities() {  # <status-file-or-dash>
   _fm_status_open_activities_stream < "$f"
 }
 
-# task id from a recorded window target, falling back to the tmux-shaped
-# "<session>:fm-<id>" form when no metadata state is available.
+# task id from a recorded window target. With a state dir an unmatched window
+# yields nothing: its meta is gone (teardown race), and a label-derived id would
+# raise stale alerts for a task with no record. Only with no state dir does the
+# tmux-shaped "<session>:fm-<id>" form stand in.
 window_to_task() {
   local w=$1 state=${2:-${STATE:-${FM_STATE_OVERRIDE:-}}} meta mw mt t3_thread t line
   if [ -n "$state" ]; then
@@ -2368,6 +2370,7 @@ window_to_task() {
       printf '%s' "$t"
       return 0
     done
+    return 0
   fi
   t="${w##*:}"; t="${t#fm-}"; printf '%s' "$t"
 }
