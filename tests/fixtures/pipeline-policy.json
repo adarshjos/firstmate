@@ -1,0 +1,76 @@
+{
+  "rules": [
+    {
+      "when": "The task is a read-only investigation.",
+      "role": "scout",
+      "use": { "harness": "pi", "model": "router/auto", "effort": "medium" }
+    }
+  ],
+  "roles": {
+    "scout": {
+      "harness": "pi",
+      "model": "router/auto",
+      "effort": "medium",
+      "toolset": "pi-readonly"
+    },
+    "architect-a": {
+      "harness": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "high",
+      "toolset": "research",
+      "skills": ["read-the-damn-docs", "grilling"]
+    },
+    "architect-b": {
+      "harness": "claude",
+      "model": "gpt-6.1-sol",
+      "effort": "high",
+      "toolset": "research"
+    },
+    "doc-specialist": {
+      "harness": "claude",
+      "model": "claude-sonnet-5-5",
+      "effort": "high",
+      "toolset": "research"
+    },
+    "debugger": {
+      "harness": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "xhigh",
+      "toolset": "research"
+    }
+  },
+  "toolsets": {
+    "research": {
+      "claude": { "plugins": ["superpowers@pinned-plugins"], "mcp": [], "disallowed": ["Agent"] },
+      "pi": { "tools": "read,grep,find,ls,bash", "extensions": [], "skills": [] }
+    },
+    "pi-readonly": {
+      "pi": { "tools": "read,grep,find,ls", "extensions": [], "skills": [] }
+    }
+  },
+  "modes": {
+    "scout": ["scout"],
+    "quick": ["plan-implement", "review", "land"],
+    "full": ["council", "merge", "lock", "implement", "review", "land"]
+  },
+  "stages": {
+    "scout": { "roles": ["scout"] },
+    "council": {
+      "roles": ["architect-a", "architect-b", "doc-specialist"],
+      "optional": ["debugger"],
+      "join": "all-done",
+      "blind": true
+    }
+  },
+  "review": {
+    "required": ["simplifier", "pr-agent", "pi-review"],
+    "pr_agent_max_rounds": 3,
+    "skip_file": "pr-agent-responses.md",
+    "ready_line": ["simplifier", "PR-Agent <n> rounds"]
+  },
+  "retry": {
+    "transport": { "backoff_secs": [60, 180, 600], "then": "blocked" },
+    "auth": { "then": "blocked" }
+  },
+  "concurrency": { "same_files": "serialize" }
+}
