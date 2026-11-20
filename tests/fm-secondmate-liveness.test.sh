@@ -973,6 +973,159 @@ test_remote_full_probe_rex_readiness_verdicts() {
   pass "full probe: rex readiness gaps and unreachable hosts stay explicit"
 }
 
+# --- library level: an hc husk is removed before respawn ---------------------
+# An hc terminal whose program ended stays listed as `finished` and maps to
+# `missing`. The probe asks for the relaunch kill so `hc rm` clears that husk
+# before the guarded spawn; the kill stays best effort, and the adapter's own
+# duplicate refusal covers a husk that survives it.
+
+# make_hc_liveness_world <name>: a parent home with one hc-recorded secondmate
+# (terminal t2 on session fmtest), a fake hc, and a fake root whose
+# bin/fm-spawn.sh stub logs the respawn and refuses when hc still lists a
+# terminal for the task, as fm_backend_hc_create_task does.
+make_hc_liveness_world() {
+  local name=$1 w fb tag
+  w="$TMP_ROOT/$name"
+  fb=$(fm_fakebin "$w")
+  mkdir -p "$w/home/state" "$w/home/data" "$w/home/config" "$w/root/bin" "$w/hcdir"
+  cat > "$fb/hc" <<'SH'
+#!/usr/bin/env bash
+set -u
+D="${FAKE_HC_DIR:?}"
+cmd=${1:-}
+last=""
+for a in "$@"; do last=$a; done
+case "$cmd" in
+  get|rm|kill|ls|run) printf 'hc %s\n' "$cmd" >> "$D/calls.log" ;;
+esac
+case "$cmd" in
+  ls) cat "$D/ls.json" 2>/dev/null || printf '{"terminals":[]}\n' ;;
+  run) printf '{"address":"t9"}\n' ;;
+  get)
+    [ -f "$D/$last.exit" ] && exit "$(cat "$D/$last.exit")"
+    [ -f "$D/$last.json" ] || { printf '{"error":{"kind":"not_found"}}\n' >&2; exit 3; }
+    cat "$D/$last.json"
+    ;;
+  rm)
+    if [ ! -e "$D/rm-sticks" ]; then
+      rm -f "$D/$last.json"
+      printf '{"terminals":[]}\n' > "$D/ls.json"
+    fi
+    printf '{}\n'
+    ;;
+  *) printf '{}\n' ;;
+esac
+SH
+  cat > "$w/root/bin/fm-spawn.sh" <<'SH'
+#!/usr/bin/env bash
+D="${FAKE_HC_DIR:?}"
+printf 'spawn %s\n' "$*" >> "$D/calls.log"
+if [ -n "$(jq -r '.terminals[]?.address' "$D/ls.json" 2>/dev/null)" ]; then
+  echo "error: hc terminal for fm-sm1 already exists in session 'fmtest'" >&2
+  exit 1
+fi
+exit 0
+SH
+  chmod +x "$fb/hc" "$w/root/bin/fm-spawn.sh"
+  cat > "$w/home/state/sm1.meta" <<EOF
+window=fmtest:t2
+kind=secondmate
+harness=claude
+backend=hc
+hc_session=fmtest
+hc_terminal=t2
+home=$w/sm1
+EOF
+  tag=$(FM_HOME="$w/home" FM_ROOT_OVERRIDE="$w/root" bash -c '. "$0/bin/fm-backend.sh"; fm_backend_source hc; fm_backend_hometag' "$ROOT")
+  printf '%s\n' "$tag" > "$w/hcdir/tag"
+  : > "$w/hcdir/calls.log"
+  printf '%s\n' "$w"
+}
+
+# hc_terminal <w> <state> <foreground-json>: the t2 record `hc get` returns.
+hc_terminal() {
+  jq -n --arg s "$2" --arg h "$(cat "$1/hcdir/tag")" --argjson fg "$3" \
+    '{address: "t2", state: $s, labels: {"firstmate.task": "fm-sm1", "firstmate.home": $h}, foreground: $fg}' \
+    > "$1/hcdir/t2.json"
+  printf '{"terminals":[{"address":"t2"}]}\n' > "$1/hcdir/ls.json"
+}
+
+# hc_probe_relaunch <w> -> "<status>|<state>|<kill>|<rc>"; relaunches only a
+# relaunchable verdict, the way both callers do.
+hc_probe_relaunch() {
+  local w=$1
+  # shellcheck disable=SC2016 # positional params expand in the child shell.
+  env STATE="$w/home/state" FM_HOME="$w/home" FM_ROOT_OVERRIDE="$w/root" FM_DATA_OVERRIDE="$w/home/data" \
+    FM_HC_BIN="$w/fakebin/hc" FAKE_HC_DIR="$w/hcdir" PATH="$w/fakebin:$BASE_PATH" \
+    bash -c '
+      . "$0/bin/fm-secondmate-liveness-lib.sh"
+      fm_secondmate_liveness_probe "$1" sm1 poll
+      rc=-
+      if [ "$FM_SM_LIVE_STATUS" = relaunchable ]; then
+        rc=0
+        fm_secondmate_liveness_relaunch "$1" sm1 >/dev/null || rc=$?
+      fi
+      printf "%s|%s|%s|%s\n" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_STATE" "$FM_SM_LIVE_KILL" "$rc"
+    ' "$ROOT" "$w/home/state/sm1.meta"
+}
+
+test_hc_finished_husk_is_removed_before_respawn() {
+  local w out calls rm_line spawn_line
+  w=$(make_hc_liveness_world hc-husk)
+  hc_terminal "$w" finished null
+  out=$(hc_probe_relaunch "$w")
+  [ "$out" = 'relaunchable|missing|1|0' ] \
+    || fail "a finished hc terminal should read missing and ask for the kill, got: $out"
+  calls=$(cat "$w/hcdir/calls.log")
+  assert_contains "$calls" 'hc rm' "the finished husk must be removed before the respawn"
+  assert_contains "$calls" 'spawn sm1 --secondmate --backend hc' "the respawn must follow on the recorded backend"
+  rm_line=$(grep -n '^hc rm' "$w/hcdir/calls.log" | head -1 | cut -d: -f1)
+  spawn_line=$(grep -n '^spawn ' "$w/hcdir/calls.log" | head -1 | cut -d: -f1)
+  [ "$rm_line" -lt "$spawn_line" ] || fail "hc rm must run before the spawn: $calls"
+  assert_grep 'relaunched' "$w/home/state/.secondmate-relaunch-sm1" "the ledger must record the relaunch"
+  pass "hc liveness: a finished husk is removed before the respawn"
+}
+
+test_hc_not_found_terminal_still_respawns() {
+  local w out calls
+  w=$(make_hc_liveness_world hc-notfound)
+  printf '3\n' > "$w/hcdir/t2.exit"
+  out=$(hc_probe_relaunch "$w")
+  [ "$out" = 'relaunchable|missing|1|0' ] || fail "an hc not_found should relaunch, got: $out"
+  calls=$(cat "$w/hcdir/calls.log")
+  assert_contains "$calls" 'spawn sm1 --secondmate --backend hc' "an absent terminal must still be respawned"
+  assert_not_contains "$calls" 'hc rm' "nothing is left to remove for an absent terminal"
+  pass "hc liveness: a terminal hc no longer knows is respawned without a close"
+}
+
+test_hc_kill_failure_leaves_one_terminal_and_a_failed_record() {
+  local w out calls
+  w=$(make_hc_liveness_world hc-kill-fails)
+  hc_terminal "$w" finished null
+  : > "$w/hcdir/rm-sticks"
+  out=$(hc_probe_relaunch "$w")
+  [ "$out" = 'relaunchable|missing|1|1' ] || fail "a refused duplicate spawn should fail the relaunch, got: $out"
+  calls=$(cat "$w/hcdir/calls.log")
+  assert_contains "$calls" 'hc rm' "the husk removal is still attempted"
+  assert_not_contains "$calls" 'hc run' "no second terminal may be started beside the surviving one"
+  assert_grep 'failed' "$w/home/state/.secondmate-relaunch-sm1" "the ledger must record the failed relaunch"
+  assert_no_grep 'relaunched' "$w/home/state/.secondmate-relaunch-sm1" "a refused spawn must not be recorded as relaunched"
+  pass "hc liveness: a husk that survives its close blocks the spawn and records a failure"
+}
+
+test_hc_live_terminal_without_foreground_is_left_alone() {
+  local w out calls
+  w=$(make_hc_liveness_world hc-no-foreground)
+  hc_terminal "$w" live null
+  out=$(hc_probe_relaunch "$w")
+  [ "$out" = 'skipped|unreadable|0|-' ] || fail "a live terminal with no foreground must stay unreadable, got: $out"
+  calls=$(cat "$w/hcdir/calls.log")
+  assert_not_contains "$calls" 'hc rm' "an unreadable terminal must not be removed"
+  assert_not_contains "$calls" 'hc kill' "an unreadable terminal must not be killed"
+  assert_not_contains "$calls" 'spawn ' "an unreadable terminal must not be respawned"
+  pass "hc liveness: a live terminal with no foreground is left alone"
+}
+
 test_remote_full_probe_legacy_record_defaults_herdr() {
   local w out
   w=$(make_remote_probe_world_rex probe-legacy)
@@ -1018,5 +1171,9 @@ test_remote_full_probe_rex_route
 test_remote_full_probe_rex_backend_drift
 test_remote_full_probe_rex_readiness_verdicts
 test_remote_full_probe_legacy_record_defaults_herdr
+test_hc_finished_husk_is_removed_before_respawn
+test_hc_not_found_terminal_still_respawns
+test_hc_kill_failure_leaves_one_terminal_and_a_failed_record
+test_hc_live_terminal_without_foreground_is_left_alone
 
 echo "# all fm-secondmate-liveness tests passed"

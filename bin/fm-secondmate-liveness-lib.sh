@@ -259,8 +259,9 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
       else
         # A T3 thread reads missing once archived, which T3 may still be
         # finishing; its idempotent kill re-proves the close before a
-        # replacement thread is launched.
-        [ "$backend" != t3code ] || FM_SM_LIVE_KILL=1
+        # replacement thread is launched. A finished hc terminal also reads
+        # missing and stays listed until `hc rm` clears it.
+        case "$backend" in t3code|hc) FM_SM_LIVE_KILL=1 ;; esac
         FM_SM_LIVE_CAUSE="recorded endpoint confidently missing"
       fi
       FM_SM_LIVE_WHERE="backend=$backend"
