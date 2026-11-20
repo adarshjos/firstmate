@@ -169,6 +169,23 @@ test_fanout_with_adds_an_optional_role_and_refuses_unknown() {
   pass "fanout --with takes only the stage's optional roles"
 }
 
+test_fanout_with_a_repeated_role_counts_the_lane_once() {
+  new_case fanout-with-repeat
+  fanout par council --with debugger debugger --with debugger
+  expect_code 0 "$RC" "a repeated optional role should be accepted: $ERR"
+  assert_equals 4 "$(spawn_count)" "a repeated role spawns one lane"
+  assert_equals 4 "$(jq '.roles | length' "$HOME_DIR/data/par/council/stage.json")" "stage.json lists each role once"
+  finish_child par-architect-a
+  finish_child par-architect-b
+  finish_child par-doc-specialist
+  finish_child par-debugger
+  stage join par council
+  expect_code 0 "$RC" "join should succeed: $ERR"
+  assert_equals 4 "$(jq '.files | length' "$HOME_DIR/data/par/council/inputs.json")" "one blinded input per lane"
+  assert_contains "$(cat "$HOME_DIR/blind.log")" "count=4" "blind.sh got each report once"
+  pass "a role named twice in --with is one lane and one blinded input"
+}
+
 test_fanout_rerun_is_a_no_op() {
   new_case fanout-rerun
   fanout par council
@@ -381,6 +398,7 @@ fm_test_run \
   test_fanout_spawns_each_required_role_with_the_stage_record \
   test_fanout_writes_one_filled_brief_and_dispatch_record_per_lane \
   test_fanout_with_adds_an_optional_role_and_refuses_unknown \
+  test_fanout_with_a_repeated_role_counts_the_lane_once \
   test_fanout_rerun_is_a_no_op \
   test_fanout_resumes_after_a_failed_spawn \
   test_fanout_refuses_bad_input \

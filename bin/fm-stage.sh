@@ -241,6 +241,7 @@ cmd_fanout() {
   for role in ${with[@]+"${with[@]}"}; do
     jq -e --arg r "$role" 'index($r) != null' <<<"$optional_json" >/dev/null ||
       die 2 "role '$role' is not an optional role of stage '$stage'"
+    case " ${roles[*]} " in *" $role "*) continue ;; esac
     roles+=("$role")
   done
   roles_json=$(printf '%s\n' "${roles[@]}" | jq -nRc '[inputs]')
