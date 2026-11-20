@@ -388,6 +388,19 @@
 #   containment test reads local refs only and never fetches, so this gate stays
 #   usable offline; a stale remote-tracking ref can therefore make an unpushed
 #   commit look contained, which is exactly why no remedy command is printed.
+# Stage record (policy: bin/fm-pipeline-policy.sh over config/crew-dispatch.json):
+#   --role <name> [--stage <stage>] [--parent <task>] [--pipeline-mode <mode>]
+#   [--attempt <n>] [--input-digest <sha256:...>] binds a crewmate or scout to a
+#   role profile. A fresh launch whose harness, model, or effort differs from the
+#   role's profile, or that uses a raw launch command, is REFUSED before any
+#   mutation unless --dispatch-override <reason> is given, whatever the dispatch
+#   resolver recorded (also `off`). An undefined role refuses the same way. The
+#   record lands in state/<id>.meta (role, parent, stage, stage_mode, attempt,
+#   toolset, input_digest; attempt defaults to 1, input_digest to the brief's
+#   sha256; toolset is the role's declared set, recorded but not yet applied to
+#   the launch) and on the task.dispatched ledger event. Without --role nothing here
+#   applies. Another stage flag without --role, --role on a --secondmate, and
+#   --role in a batch refuse. A relaunch ignores these flags and keeps the keys.
 # Batch dispatch: pass one or more `id=repo` pairs instead of a single <id> <project>, e.g.
 #     fm-spawn.sh fix-a-k3=projects/foo add-b-q7=projects/bar [--scout]
 #   Each pair re-execs this script in single-task mode, so the single path stays the only
@@ -1004,6 +1017,13 @@ HARNESS_ARG=
 MODEL=
 EFFORT=
 DISPATCH_OVERRIDE=
+STAGE_ROLE=
+STAGE_ROLE_SET=0
+STAGE_PARENT=
+STAGE_NAME=
+STAGE_MODE=
+STAGE_ATTEMPT=
+STAGE_DIGEST=
 BACKEND_ARG=
 MODE=
 YOLO=
@@ -1053,6 +1073,12 @@ for a in "$@"; do
       EFFORT_SET=1
       ;;
     dispatch-override) DISPATCH_OVERRIDE=$a ;;
+    role) STAGE_ROLE=$a; STAGE_ROLE_SET=1 ;;
+    parent) STAGE_PARENT=$a ;;
+    stage) STAGE_NAME=$a ;;
+    pipeline-mode) STAGE_MODE=$a ;;
+    attempt) STAGE_ATTEMPT=$a ;;
+    input-digest) STAGE_DIGEST=$a ;;
     hermes-profile)
       HERMES_PROFILE=$a
       HERMES_PROFILE_SET=1
@@ -1125,6 +1151,18 @@ for a in "$@"; do
     ;;
   --dispatch-override) want_value=dispatch-override ;;
   --dispatch-override=*) DISPATCH_OVERRIDE=${a#--dispatch-override=} ;;
+  --role) want_value=role ;;
+  --role=*) STAGE_ROLE=${a#--role=}; STAGE_ROLE_SET=1 ;;
+  --parent) want_value=parent ;;
+  --parent=*) STAGE_PARENT=${a#--parent=} ;;
+  --stage) want_value=stage ;;
+  --stage=*) STAGE_NAME=${a#--stage=} ;;
+  --pipeline-mode) want_value=pipeline-mode ;;
+  --pipeline-mode=*) STAGE_MODE=${a#--pipeline-mode=} ;;
+  --attempt) want_value=attempt ;;
+  --attempt=*) STAGE_ATTEMPT=${a#--attempt=} ;;
+  --input-digest) want_value=input-digest ;;
+  --input-digest=*) STAGE_DIGEST=${a#--input-digest=} ;;
   --hermes-profile) want_value=hermes-profile ;;
   --hermes-profile=*) HERMES_PROFILE=${a#--hermes-profile=}; HERMES_PROFILE_SET=1 ;;
   --backend) want_value=backend ;;
@@ -1198,6 +1236,25 @@ fi
   echo "error: --backend requires a non-empty value" >&2
   exit 1
 }
+[ "$STAGE_ROLE_SET" -eq 0 ] || [ -n "$STAGE_ROLE" ] || {
+  echo "error: --role requires a non-empty value" >&2
+  exit 1
+}
+if [ -z "$STAGE_ROLE" ] && [ -n "$STAGE_PARENT$STAGE_NAME$STAGE_MODE$STAGE_ATTEMPT$STAGE_DIGEST" ]; then
+  echo "error: --parent, --stage, --pipeline-mode, --attempt, and --input-digest need --role" >&2
+  exit 1
+fi
+if [ -n "$STAGE_ROLE" ]; then
+  [ "$KIND" != secondmate ] || { echo "error: --role is for crewmate/scout launches, never a secondmate" >&2; exit 1; }
+  for stage_value in "$STAGE_ROLE" "$STAGE_PARENT" "$STAGE_NAME" "$STAGE_MODE"; do
+    case "$stage_value" in *[!A-Za-z0-9._-]*) echo "error: --role, --parent, --stage, and --pipeline-mode take letters, digits, dot, dash, and underscore only" >&2; exit 1 ;; esac
+  done
+  case "${STAGE_ATTEMPT:-1}" in *[!0-9]*) STAGE_ATTEMPT=0 ;; esac
+  [ "${#STAGE_ATTEMPT}" -le 9 ] || STAGE_ATTEMPT=0
+  STAGE_ATTEMPT=$((10#${STAGE_ATTEMPT:-1}))
+  [ "$STAGE_ATTEMPT" -gt 0 ] || { echo "error: --attempt must be a positive integer of at most 9 digits" >&2; exit 1; }
+  case "$STAGE_DIGEST" in *[![:print:]]*) echo "error: --input-digest must be printable" >&2; exit 1 ;; esac
+fi
 [ "$MODE_SET" -eq 0 ] || [ -n "$MODE" ] || {
   echo "error: --mode requires a non-empty value" >&2
   exit 1
@@ -2168,6 +2225,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
     echo "error: config/crew-dispatch.json is active - pass an explicit harness resolved from the dispatch rules (the consultation backstop, so the rules are never silently skipped)." >&2
     exit 1
   fi
+  [ -z "$STAGE_ROLE" ] || { echo "error: --role names one task's stage record and cannot apply to a batch" >&2; exit 1; }
   rc=0
   shared_args=()
   [ -z "$HARNESS_ARG" ] || shared_args+=(--harness "$HARNESS_ARG")
@@ -3284,6 +3342,36 @@ if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-disp
     echo "error: launch flags do not match the clear dispatch selection --harness $selected_harness${selected_model:+ --model $selected_model}${selected_effort:+ --effort $selected_effort} recorded in $DISPATCH_RECORD; pass those flags with no raw launch command, or record this task's override with --dispatch-override <reason>" >&2
     exit 1
   fi
+fi
+
+STAGE_RECORD=
+STAGE_TOOLSET=
+if [ -n "$STAGE_ROLE" ] && [ "$RELAUNCH" -eq 0 ]; then
+  if role_profile=$("$SCRIPT_DIR/fm-pipeline-policy.sh" query role "$STAGE_ROLE" --file "$CONFIG/crew-dispatch.json" 2>&1); then
+    role_fields=$(jq -r '.harness, (.model // ""), (.effort // ""), (.toolset // "")' <<<"$role_profile")
+    { read -r role_harness; read -r role_model; read -r role_effort; read -r STAGE_TOOLSET; } <<<"$role_fields" || true
+    case "$STAGE_TOOLSET" in *[!A-Za-z0-9._-]*) echo "error: --role $STAGE_ROLE: the policy names a toolset that is not a plain name" >&2; exit 1 ;; esac
+    if [ -z "$DISPATCH_OVERRIDE" ] \
+      && { [ "$RAW_LAUNCH" -eq 1 ] || [ "$HARNESS" != "$role_harness" ] \
+        || { [ -n "$role_model" ] && [ "${MODEL:-}" != "$role_model" ]; } \
+        || { [ -n "$role_effort" ] && [ "${EFFORT:-}" != "$role_effort" ]; }; }; then
+      echo "error: launch flags do not match the role profile $STAGE_ROLE --harness $role_harness${role_model:+ --model $role_model}${role_effort:+ --effort $role_effort} from $CONFIG/crew-dispatch.json; pass those flags with no raw launch command, or record this task's override with --dispatch-override <reason>" >&2
+      exit 1
+    fi
+  elif [ -z "$DISPATCH_OVERRIDE" ]; then
+    echo "error: --role $STAGE_ROLE: $role_profile" >&2
+    exit 1
+  fi
+  if [ -z "$STAGE_DIGEST" ] && [ -f "$DATA/$ID/brief.md" ]; then
+    if command -v shasum >/dev/null 2>&1; then
+      STAGE_DIGEST=$(shasum -a 256 "$DATA/$ID/brief.md" | awk '{print "sha256:" $1}')
+    elif command -v sha256sum >/dev/null 2>&1; then
+      STAGE_DIGEST=$(sha256sum "$DATA/$ID/brief.md" | awk '{print "sha256:" $1}')
+    fi
+  fi
+  STAGE_RECORD=$(jq -cn --arg parent "$STAGE_PARENT" --arg mode "$STAGE_MODE" --arg stage "$STAGE_NAME" --arg role "$STAGE_ROLE" \
+    --argjson attempt "$STAGE_ATTEMPT" --arg effort "${EFFORT:-}" --arg toolset "$STAGE_TOOLSET" --arg digest "$STAGE_DIGEST" \
+    '{parent: $parent, mode: $mode, stage: $stage, role: $role, attempt: $attempt, effort: $effort, toolset: $toolset, input_digest: $digest}') || exit 1
 fi
 
 # muse, gemini, devin, commandcode, polytoken, cortex, and kiro are verified as CREWMATE/SCOUT adapters only. A secondmate is
@@ -7361,6 +7449,15 @@ preserve_relaunch_meta() {
   echo "model=${MODEL:-default}"
   echo "effort=${EFFORT:-default}"
   [ -z "$DISPATCH_OVERRIDE" ] || printf 'dispatch_override=%s\n' "$DISPATCH_OVERRIDE"
+  if [ -n "$STAGE_RECORD" ]; then
+    echo "role=$STAGE_ROLE"
+    [ -z "$STAGE_PARENT" ] || echo "parent=$STAGE_PARENT"
+    [ -z "$STAGE_NAME" ] || echo "stage=$STAGE_NAME"
+    [ -z "$STAGE_MODE" ] || echo "stage_mode=$STAGE_MODE"
+    echo "attempt=$STAGE_ATTEMPT"
+    [ -z "$STAGE_TOOLSET" ] || echo "toolset=$STAGE_TOOLSET"
+    [ -z "$STAGE_DIGEST" ] || echo "input_digest=$STAGE_DIGEST"
+  fi
   # The detected OpenCode major, recorded so fm-control sends the exit key this
   # agent's TUI understands. Written only when a version was resolved, so a
   # non-opencode or undetectable task record stays byte-identical.
@@ -8326,7 +8423,7 @@ SPAWN_ACCOUNT=
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT account_provider=$WORKER_ACCOUNT_PROVIDER"
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
-[ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" "$WT" || true
+[ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" "$WT" ${STAGE_RECORD:+"$STAGE_RECORD"} || true
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
 # new endpoint now rather than at the next watcher poll; off costs one file test.
 [ ! -e "$CONFIG/herdr-project-groups" ] || [ "$BACKEND" != herdr ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync "$ID" || true

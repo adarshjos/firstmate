@@ -546,6 +546,163 @@ test_recorded_dispatch_selection_allows_recorded_override() {
   pass "a task override with its reason permits a different launch and is recorded"
 }
 
+# Whole-line match: assert_grep is a substring test, so `role=a` would pass on `xrole=ab`.
+assert_meta_line() {  # <meta> <key=value> <msg>
+  grep -Fx -- "$2" "$1" >/dev/null || fail "$3"
+}
+
+# A fixture pipeline policy: the role profiles bin/fm-pipeline-policy.sh reads.
+enable_role_policy() {  # <home>
+  cat > "$1/config/crew-dispatch.json" <<'JSON'
+{"rules":[],"default":{"harness":"claude"},
+ "roles":{"architect-a":{"harness":"claude","model":"claude-opus-5-5","effort":"high","toolset":"research"}},
+ "toolsets":{"research":{"claude":{"disallowed":["Agent"]}}},
+ "modes":{"full":["council"]},
+ "stages":{"council":{"roles":["architect-a"]}}}
+JSON
+}
+
+# The resolver recorded `off`, so only the role profile can catch a drift.
+role_spawn() {  # <case-name> <spawn flags...>; sets ROLE_ID ROLE_OUT ROLE_STATUS
+  local name=$1 rec
+  shift
+  ROLE_ID=$name-z16
+  rec=$(make_spawn_case "$name" claude "$ROLE_ID")
+  read_case_record "$rec"
+  enable_role_policy "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$ROLE_ID" off
+  ROLE_OUT=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$ROLE_ID" "$PROJ_DIR" "$@")
+  ROLE_STATUS=$?
+}
+
+test_role_profile_refuses_mismatched_model_when_resolver_off() {
+  role_spawn role-model-drift --harness claude --model claude-sonnet-5-5 --effort high \
+    --role architect-a --stage council --parent par --pipeline-mode full
+  expect_code 1 "$ROLE_STATUS" "a model that differs from the role profile should be refused: $ROLE_OUT"
+  assert_contains "$ROLE_OUT" 'launch flags do not match the role profile architect-a' "spawn did not name the role profile"
+  assert_contains "$ROLE_OUT" '--model claude-opus-5-5' "spawn did not name the profile model"
+  assert_absent "$HOME_DIR/state/$ROLE_ID.meta" "a role mismatch should refuse before task publication"
+  assert_equals '' "$(cat "$LAUNCH_LOG")" "a role mismatch must not create a worker"
+  pass "a role profile refuses a mismatched model even with the resolver off"
+}
+
+test_role_profile_refuses_mismatched_effort_and_raw_launch() {
+  role_spawn role-effort-drift --harness claude --model claude-opus-5-5 --effort low --role architect-a
+  expect_code 1 "$ROLE_STATUS" "an effort that differs from the role profile should be refused: $ROLE_OUT"
+  assert_contains "$ROLE_OUT" 'launch flags do not match the role profile architect-a' "effort drift was not named"
+  role_spawn role-raw-launch "custom-agent --flag" --role architect-a
+  expect_code 1 "$ROLE_STATUS" "a raw launch command cannot satisfy a role profile: $ROLE_OUT"
+  assert_contains "$ROLE_OUT" 'launch flags do not match the role profile architect-a' "raw launch was not refused"
+  pass "a role profile refuses a different effort and a raw launch command"
+}
+
+test_role_profile_override_launches_and_records_reason() {
+  role_spawn role-override --harness claude --model claude-sonnet-5-5 --effort high \
+    --role architect-a --dispatch-override 'captain asked for sonnet here'
+  expect_code 0 "$ROLE_STATUS" "a recorded override should permit a differing launch: $ROLE_OUT"
+  assert_grep 'dispatch_override=captain asked for sonnet here' "$HOME_DIR/state/$ROLE_ID.meta" "override reason missing"
+  assert_grep 'role=architect-a' "$HOME_DIR/state/$ROLE_ID.meta" "role missing from the overridden launch"
+  assert_grep 'model=claude-sonnet-5-5' "$HOME_DIR/state/$ROLE_ID.meta" "meta must record the model actually launched"
+  pass "a role profile override launches and records its reason and the real model"
+}
+
+test_role_profile_unknown_role_refuses() {
+  role_spawn role-unknown --harness claude --model claude-opus-5-5 --effort high --role nobody
+  expect_code 1 "$ROLE_STATUS" "a role the policy does not define should be refused: $ROLE_OUT"
+  assert_contains "$ROLE_OUT" 'role nobody' "spawn did not name the unknown role"
+  assert_absent "$HOME_DIR/state/$ROLE_ID.meta" "an unknown role should refuse before task publication"
+  pass "a role missing from the policy refuses the launch"
+}
+
+test_role_profile_match_records_the_stage_record_in_meta() {
+  local meta
+  role_spawn role-match --harness claude --model claude-opus-5-5 --effort high \
+    --role architect-a --stage council --parent par --pipeline-mode full --attempt 2 --input-digest sha256:abc123
+  expect_code 0 "$ROLE_STATUS" "flags equal to the role profile should launch: $ROLE_OUT"
+  meta="$HOME_DIR/state/$ROLE_ID.meta"
+  assert_meta_line "$meta" 'role=architect-a' "role missing"
+  assert_meta_line "$meta" 'parent=par' "parent missing"
+  assert_meta_line "$meta" 'stage=council' "stage missing"
+  assert_meta_line "$meta" 'stage_mode=full' "pipeline mode missing"
+  assert_meta_line "$meta" 'attempt=2' "attempt missing"
+  assert_meta_line "$meta" 'toolset=research' "toolset missing"
+  assert_meta_line "$meta" 'input_digest=sha256:abc123' "input digest missing"
+  assert_no_grep 'dispatch_override=' "$meta" "a matching launch should record no override"
+  pass "a matching role launch records the stage record in the task meta"
+}
+
+test_task_without_a_role_records_no_stage_keys() {
+  local rec id out status
+  id=role-absent-z16
+  rec=$(make_spawn_case role-absent claude "$id")
+  read_case_record "$rec"
+  enable_role_policy "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" off
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness claude --model claude-sonnet-5-5 --effort low)
+  status=$?
+  expect_code 0 "$status" "a task with no role should launch as before: $out"
+  assert_no_regex '^(role|parent|stage|stage_mode|attempt|toolset|input_digest)=' "$HOME_DIR/state/$id.meta" "a task with no role must carry no stage keys"
+  pass "a task with no role behaves as before and records no stage keys"
+}
+
+test_empty_role_and_bad_attempt_refuse() {
+  local bad
+  role_spawn role-empty --harness claude --model claude-opus-5-5 --effort high --role ''
+  expect_code 1 "$ROLE_STATUS" "an empty --role must not skip enforcement: $ROLE_OUT"
+  assert_contains "$ROLE_OUT" '--role requires a non-empty value' "empty --role was not named"
+  assert_absent "$HOME_DIR/state/$ROLE_ID.meta" "an empty --role should refuse before task publication"
+  for bad in 0 00 x 1x 1234567890; do
+    role_spawn "role-attempt-$bad" --harness claude --model claude-opus-5-5 --effort high --role architect-a --attempt "$bad"
+    expect_code 1 "$ROLE_STATUS" "--attempt $bad should be refused: $ROLE_OUT"
+    assert_contains "$ROLE_OUT" '--attempt must be a positive integer' "--attempt $bad was not named"
+  done
+  role_spawn role-attempt-padded --harness claude --model claude-opus-5-5 --effort high --role architect-a --attempt 007
+  expect_code 0 "$ROLE_STATUS" "a zero-padded attempt should launch: $ROLE_OUT"
+  assert_meta_line "$HOME_DIR/state/$ROLE_ID.meta" 'attempt=7' "attempt was not normalized to 7"
+  pass "an empty --role and a non-positive or oversized --attempt refuse; a padded attempt is normalized"
+}
+
+test_role_with_an_unplain_toolset_name_refuses() {
+  local rec
+  ROLE_ID=role-toolset-z16
+  rec=$(make_spawn_case role-toolset claude "$ROLE_ID")
+  read_case_record "$rec"
+  cat > "$HOME_DIR/config/crew-dispatch.json" <<'JSON'
+{"rules":[],"default":{"harness":"claude"},
+ "roles":{"architect-a":{"harness":"claude","model":"claude-opus-5-5","effort":"high","toolset":"bad name"}},
+ "toolsets":{"bad name":{"claude":{}}}}
+JSON
+  record_dispatch "$HOME_DIR" "$ROLE_ID" off
+  ROLE_OUT=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$ROLE_ID" "$PROJ_DIR" --harness claude --model claude-opus-5-5 --effort high --role architect-a 2>&1)
+  expect_code 1 "$?" "a toolset name that is not plain should refuse: $ROLE_OUT"
+  assert_contains "$ROLE_OUT" 'not a plain name' "toolset refusal was not named"
+  assert_absent "$HOME_DIR/state/$ROLE_ID.meta" "a bad toolset name should refuse before task publication"
+  pass "a role whose toolset name is not plain is refused before any task record"
+}
+
+test_role_refuses_on_a_secondmate_and_in_a_batch() {
+  role_spawn role-secondmate --secondmate --role architect-a
+  expect_code 1 "$ROLE_STATUS" "--role on a secondmate should be refused: $ROLE_OUT"
+  assert_contains "$ROLE_OUT" 'never a secondmate' "secondmate refusal was not named"
+  assert_absent "$HOME_DIR/state/$ROLE_ID.meta" "a secondmate --role should refuse before task publication"
+  role_spawn role-batch --harness claude --model claude-opus-5-5 --effort high
+  ROLE_OUT=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$ROLE_ID=$PROJ_DIR" --harness claude --model claude-opus-5-5 --effort high --role architect-a 2>&1)
+  expect_code 1 "$?" "--role in a batch should be refused: $ROLE_OUT"
+  assert_contains "$ROLE_OUT" 'cannot apply to a batch' "batch refusal was not named"
+  pass "--role is refused on a secondmate launch and in a batch dispatch"
+}
+
+test_stage_flags_without_a_role_refuse() {
+  role_spawn role-missing --harness claude --model claude-opus-5-5 --effort high --stage council
+  expect_code 1 "$ROLE_STATUS" "stage flags with no role should be refused: $ROLE_OUT"
+  assert_contains "$ROLE_OUT" '--role' "spawn did not name the missing --role"
+  pass "stage flags without --role are refused"
+}
+
 test_recorded_dispatch_selection_leaves_unset_effort_unbound() {
   local rec id out status
   id=profile-selected-fallback-z13
@@ -3083,6 +3240,16 @@ test_active_dispatch_profile_allows_explicit_harness
 test_recorded_dispatch_selection_refuses_conflicting_flags
 test_recorded_dispatch_selection_allows_matching_flags
 test_recorded_dispatch_selection_allows_recorded_override
+test_role_profile_refuses_mismatched_model_when_resolver_off
+test_role_profile_refuses_mismatched_effort_and_raw_launch
+test_role_profile_override_launches_and_records_reason
+test_role_profile_unknown_role_refuses
+test_role_profile_match_records_the_stage_record_in_meta
+test_task_without_a_role_records_no_stage_keys
+test_stage_flags_without_a_role_refuse
+test_role_with_an_unplain_toolset_name_refuses
+test_role_refuses_on_a_secondmate_and_in_a_batch
+test_empty_role_and_bad_attempt_refuse
 test_recorded_dispatch_selection_leaves_unset_effort_unbound
 test_recorded_dispatch_selection_refuses_raw_launch_without_override
 test_active_dispatch_without_task_record_is_refused

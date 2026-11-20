@@ -20,7 +20,7 @@
 #   bin/fm-teardown.sh           cleaned_up
 #
 # Usage:
-#   fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> [<worktree>]
+#   fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> [<worktree> [<stage-record-json>]]
 #   fm-fleet-ledger.sh pr_ready <task> <url>
 #   fm-fleet-ledger.sh merged <task> pr <url>
 #   fm-fleet-ledger.sh merged <task> local
@@ -51,6 +51,10 @@
 # config/brief-include.md (ship and scout only, as the scaffold reads it),
 # AGENTS.md, and every .agents/skills/*/SKILL.md, each as a path and content
 # hash. When no hash tool exists the member is omitted.
+# dispatched takes an optional stage record, a JSON object. Only parent, mode,
+# stage, role, attempt, effort, toolset, and input_digest are kept, as members
+# of the event; attempt must be a number and the rest non-empty strings, and
+# anything else is dropped, so a dispatch with no record is unchanged. A value that is not a JSON object writes no row and exits 1.
 # Every write holds state/.fleet-ledger.lock.
 #
 # Environment: FM_HOME, FM_STATE_OVERRIDE, and FM_CONFIG_OVERRIDE resolve the
@@ -72,7 +76,7 @@ LOCK="$STATE/.fleet-ledger.lock"
 TEXT_MAX_CHARS=2000
 
 usage() {
-  echo "usage: fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> [<worktree>] | pr_ready <task> <url> | merged <task> pr <url> | merged <task> local | cleaned_up <task> [discarded] | capture | appended <config> <state>/<task>.status" >&2
+  echo "usage: fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> [<worktree> [<stage-record-json>]] | pr_ready <task> <url> | merged <task> pr <url> | merged <task> local | cleaned_up <task> [discarded] | capture | appended <config> <state>/<task>.status" >&2
   exit 2
 }
 
@@ -82,7 +86,7 @@ task_ok() {
 
 cmd=${1:-}
 case "$cmd" in
-  dispatched) { { [ "$#" -eq 6 ] || [ "$#" -eq 7 ]; } && task_ok "$2"; } || usage ;;
+  dispatched) { [ "$#" -ge 6 ] && [ "$#" -le 8 ] && task_ok "$2"; } || usage ;;
   pr_ready) { [ "$#" -eq 3 ] && task_ok "$2" && [ -n "$3" ]; } || usage ;;
   merged)
     task_ok "${2:-}" || usage
@@ -244,8 +248,13 @@ case "$cmd" in
     rm -f -- "$(offset_path "$2")"
     fp=$(harness_fingerprint "$3")
     append task.dispatched "$2" \
-      '{kind: ($kind | n), project: ($project | n), harness: ($harness | n), model: ($model | n), worktree: ($worktree | n)} + (if $fp == "" then {} else {harness_fp: $fp} end)' \
-      --arg kind "$3" --arg project "$4" --arg harness "$5" --arg model "$6" --arg worktree "${7:-}" --arg fp "$fp" || rc=1
+      '{kind: ($kind | n), project: ($project | n), harness: ($harness | n), model: ($model | n), worktree: ($worktree | n)}
+        + (if $fp == "" then {} else {harness_fp: $fp} end)
+        + (if $stage == "" then {} else ($stage | fromjson
+            | if type == "object" then . else error("stage record must be an object") end
+            | with_entries(select((.key | IN("parent", "mode", "stage", "role", "attempt", "effort", "toolset", "input_digest"))
+                and (if .key == "attempt" then (.value | type) == "number" else (.value | type) == "string" and .value != "" end)))) end)' \
+      --arg kind "$3" --arg project "$4" --arg harness "$5" --arg model "$6" --arg worktree "${7:-}" --arg fp "$fp" --arg stage "${8:-}" || rc=1
     ;;
   pr_ready)
     capture_task "$2" || rc=1
