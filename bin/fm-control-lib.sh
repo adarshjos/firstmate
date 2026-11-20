@@ -368,21 +368,17 @@ fm_control_backend_state_verified() {  # <backend>
   return 1
 }
 
-# Whether a RELAUNCH may treat <backend>'s agent-state reading as proof. It is
-# fm_control_backend_state_verified plus hc, whose reading is trusted only to
-# ADOPT an idle shell (`dead`): hc can launch a replacement into a terminal it
-# proved agent-free, but `exit` and `interrupt` stay refused there because
-# nothing in this plane has verified an hc agent stopping.
+# Whether a relaunch may treat <backend>'s agent-state reading as proof:
+# fm_control_backend_state_verified plus hc, trusted only to adopt an idle shell
+# (`dead`). `exit` and `interrupt` stay refused on hc because nothing here has
+# verified an hc agent stopping.
 fm_control_backend_relaunch_state_verified() {  # <backend>
-  fm_control_backend_state_verified "${1-}" && return 0
-  [ "${1-}" = hc ]
+  fm_control_backend_state_verified "${1-}" || [ "${1-}" = hc ]
 }
 
-# fm_control_relaunch_agent_state <backend> <target>: fm_backend_agent_state for
-# a relaunch gate. hc's `dead` also means "a shell, and the process-group scan
-# found no harness", which an unreadable scan fakes
-# (fm_backend_hc_group_has_agent returns false for both), so hc `dead` stands
-# only while that scan is readable; otherwise it reads `unreadable` and refuses.
+# fm_backend_agent_state for a relaunch gate. An unreadable process-group scan
+# makes hc report `dead` just like an empty group does, so hc `dead` stands only
+# while that scan is readable and otherwise reads `unreadable`.
 fm_control_relaunch_agent_state() {  # <backend> <target>
   local backend=${1-} target=${2-} state
   state=$(fm_backend_agent_state "$backend" "$target")

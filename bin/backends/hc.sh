@@ -575,10 +575,9 @@ EOF
   printf 'ambiguous'
 }
 
-# fm_backend_hc_group_scan_readable: whether <target>'s foreground process and
-# the process table can both be read, so a "no harness in the group" answer
-# from fm_backend_hc_group_has_agent is a real finding rather than a failed
-# read. A relaunch gate calls it before it trusts a shell as agent-free.
+# fm_backend_hc_group_scan_readable: whether <target>'s foreground process group
+# and the process table can both be read, so fm_backend_hc_group_has_agent's
+# "no harness" answer is a finding rather than a failed read.
 fm_backend_hc_group_scan_readable() {  # <target>
   local json pid pgid
   json=$(fm_backend_hc_get "$1") || return 1

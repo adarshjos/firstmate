@@ -449,11 +449,9 @@ wait_agent_state() {  # <timeout> <wanted>...
 }
 
 require_state_verified_backend() {  # <verb>
-  if [ "$1" = relaunch ]; then
-    fm_control_backend_relaunch_state_verified "$BACKEND" && return 0
-  else
-    fm_control_backend_state_verified "$BACKEND" && return 0
-  fi
+  local check=fm_control_backend_state_verified
+  [ "$1" = relaunch ] && check=fm_control_backend_relaunch_state_verified
+  "$check" "$BACKEND" && return 0
   die "task $ID runs on the $BACKEND backend, which has no recovery-grade agent-state classifier, so '$1' cannot prove the agent actually stopped; refusing rather than reporting an unproven transition as done"
 }
 
@@ -1259,9 +1257,8 @@ do_relaunch() {
     || die "task $ID runs on the $BACKEND backend, where a thread keeps its conversation and a new turn or provider change continues the same agent, so no fresh replacement can be launched into its endpoint; 'interrupt' ends its turn, and a fresh task needs a teardown and a new dispatch"
   resolve_relaunch_profile
 
-  # hc relaunches only a crewmate or scout whose terminal already holds an idle
-  # shell: nothing here stops an hc agent (`exit` refuses on hc), so a live,
-  # unreadable, or gone terminal refuses before the transaction starts.
+  # Nothing here stops an hc agent, so hc relaunches only a crewmate or scout
+  # whose terminal already holds an idle shell, checked before the transaction.
   if [ "$BACKEND" = hc ]; then
     [ "$KIND" != secondmate ] \
       || die "task $ID is a secondmate on the hc backend, which has no relaunch for secondmates; a secondmate's recovery is owned by the secondmate respawn path"
