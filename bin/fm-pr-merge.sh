@@ -221,6 +221,9 @@
 # explicit captain instruction and never skips the live green check, the
 # away-record read, or a captain hold.
 #
+# When config/land-gate names a gate, it runs with --mode pr before any record or
+# forge change and a non-zero exit refuses; tests/fm-pr-merge-gate.test.sh covers it.
+#
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
 # On GitLab, this script confirms the MR is actually merged before reporting it;
@@ -680,6 +683,27 @@ if [ "$FM_BACKLOG_META_SPAWN_GEN" != "$MERGE_EXPECTED_SPAWN_GEN" ]; then
   echo "error: task $ID changed incarnation while waiting to merge; refusing" >&2
   exit 1
 fi
+
+# --mode pr leaves the tests to CI. Skips are the gate's own business
+# (data/<id>/gate-skips), so only exit 0 passes. A refusal here precedes every
+# metadata write and forge call.
+run_land_gate() {
+  local file="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/land-gate" gate out rc=0
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  gate=$(head -n 1 "$file" 2>/dev/null) || gate=
+  gate=${gate%$'\r'}
+  case "$gate" in
+    /*) ;;
+    *) echo "error: config/land-gate must hold one absolute gate path; refusing" >&2; return 1 ;;
+  esac
+  [ -f "$gate" ] && [ -x "$gate" ] || { echo "error: land gate $gate is not an executable file; refusing" >&2; return 1; }
+  out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$gate" --mode pr "$ID" </dev/null 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  printf '%s\n' "$out" >&2
+  echo "error: land gate refused task $ID (exit $rc); fix the failed checks and retry" >&2
+  return 1
+}
+run_land_gate || exit 1
 
 # Reading the merge request state needs both tools. Report them together and
 # before anything is recorded, so a missing tool is a named prerequisite rather

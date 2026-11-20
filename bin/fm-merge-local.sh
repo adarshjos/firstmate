@@ -21,6 +21,9 @@
 # docs/captain-hold-lifecycle.md owns the accepted merge-to-cleanup residual.
 # A per-checkout lock in the project's Git directory serializes different
 # tasks across the checks, checkout update, ref transaction, and rollback.
+# config/land-gate, when present, names a gate that must exit 0 before the
+# merge; refusing changes no ref and no project file. A rebind that already
+# carried the approval keeps its recorded pin.
 # tests/fm-merge-local.test.sh covers pinned-head landing and race refusals.
 # Usage: fm-merge-local.sh <task-id>
 set -eu
@@ -170,6 +173,24 @@ if ! git -C "$PROJ" merge-base --is-ancestor "$before" "$MERGE_HEAD"; then
   exit 1
 fi
 
+# Skips are the gate's own business (data/<id>/gate-skips), so only exit 0 passes.
+run_land_gate() {
+  local file="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/land-gate" gate out rc=0
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  gate=$(head -n 1 "$file" 2>/dev/null) || gate=
+  gate=${gate%$'\r'}
+  case "$gate" in
+    /*) ;;
+    *) echo "error: config/land-gate must hold one absolute gate path; refusing" >&2; return 1 ;;
+  esac
+  [ -f "$gate" ] && [ -x "$gate" ] || { echo "error: land gate $gate is not an executable file; refusing" >&2; return 1; }
+  out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$gate" "$ID" </dev/null 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  printf '%s\n' "$out" >&2
+  echo "error: land gate refused task $ID (exit $rc); fix the failed checks and retry" >&2
+  return 1
+}
+
 hold_status=0
 FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
   "$SCRIPT_DIR/fm-captain-hold.sh" open "$ID" --distinguish-absent || hold_status=$?
@@ -184,6 +205,9 @@ case "$hold_status" in
     exit 1
     ;;
 esac
+# The gate runs after the rebind so it judges the head that would land. The
+# recheck below covers a head or branch move while it runs.
+run_land_gate || exit 1
 # Recheck after the approval read. Git's ref transaction below verifies and
 # locks the worker head together with the default-branch update.
 if [ "$(fm_dod_local_done_head "$META")" != "$MERGE_HEAD" ] || ! local_head_matches; then
