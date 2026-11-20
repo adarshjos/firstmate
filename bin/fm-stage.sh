@@ -246,7 +246,14 @@ cmd_fanout() {
   done
   roles_json=$(printf '%s\n' "${roles[@]}" | jq -nRc '[inputs]')
 
-  digest=$({ cat "$question"; [ -z "$evidence" ] || cat "$evidence"; } | hash_stdin)
+  digest=$({
+    printf 'question:%s\n' "$(hash_stdin < "$question")"
+    if [ -n "$evidence" ]; then
+      printf 'evidence:%s\n' "$(hash_stdin < "$evidence")"
+    else
+      printf 'evidence:none\n'
+    fi
+  } | hash_stdin)
 
   local dir rec out
   dir=$(stage_dir "$parent" "$stage" "$attempt")

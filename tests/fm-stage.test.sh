@@ -257,6 +257,17 @@ test_fanout_refuses_a_changed_question_for_the_same_attempt() {
   pass "fanout refuses a different question for an attempt that already fanned out"
 }
 
+test_fanout_digest_tells_the_question_from_the_evidence() {
+  new_case fanout-digest
+  fanout par council
+  expect_code 0 "$RC" "first fanout: $ERR"
+  cat "$HOME_DIR/question.md" "$HOME_DIR/evidence.md" > "$HOME_DIR/merged.md"
+  stage fanout par council --project "$HOME_DIR/project" --question "$HOME_DIR/merged.md"
+  expect_code 2 "$RC" "the same text moved into the question is a different input pack"
+  assert_equals 3 "$(spawn_count)" "no new spawn"
+  pass "the shared digest keeps the question and the evidence apart"
+}
+
 test_join_exits_3_until_every_child_is_done() {
   new_case join-wait
   fanout par council
@@ -417,6 +428,7 @@ fm_test_run \
   test_fanout_resumes_after_a_failed_spawn \
   test_fanout_refuses_bad_input \
   test_fanout_refuses_a_changed_question_for_the_same_attempt \
+  test_fanout_digest_tells_the_question_from_the_evidence \
   test_join_exits_3_until_every_child_is_done \
   test_join_ignores_a_lane_whose_last_status_is_not_done \
   test_join_writes_inputs_json_once_and_a_rerun_is_a_no_op \
