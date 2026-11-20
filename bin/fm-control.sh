@@ -98,6 +98,10 @@
 #              keeps its conversation, so a new turn or a provider change on
 #              it continues the same agent rather than a fresh one
 #              (fm_control_backend_relaunch_supported).
+#              On hc only a crewmate or scout whose terminal already holds an
+#              idle shell relaunches; it adopts that terminal, runs no `exit`,
+#              and refuses a live, unreadable, finished, or missing terminal
+#              (fm_control_relaunch_agent_state).
 #              --note is required for a ship or scout, whose replacement
 #              inherits the local copy but none of the conversation; a
 #              secondmate reconciles its own home's records at startup, so its
@@ -138,7 +142,9 @@
 #     classifier (tmux, herdr, rex, or t3code), because without one the "the
 #     agent stopped" postcondition cannot be proven. Relaunch also requires
 #     replacement support, which t3code lacks. zellij, orca, cmux, paseo, and tern are
-#     refused rather than reported as successful blind.
+#     refused rather than reported as successful blind. hc is the one
+#     relaunch-only exception: `exit` and `interrupt` refuse there, and `relaunch`
+#     adopts an idle shell (crewmate or scout) whose process scan is readable.
 #   - An ambiguous or unreadable endpoint state refuses; only a positively
 #     classified state acts (a Rex `unreadable` first goes through the absence
 #     proof `exit` describes, and refuses unless that proof settles it).
@@ -443,7 +449,11 @@ wait_agent_state() {  # <timeout> <wanted>...
 }
 
 require_state_verified_backend() {  # <verb>
-  fm_control_backend_state_verified "$BACKEND" && return 0
+  if [ "$1" = relaunch ]; then
+    fm_control_backend_relaunch_state_verified "$BACKEND" && return 0
+  else
+    fm_control_backend_state_verified "$BACKEND" && return 0
+  fi
   die "task $ID runs on the $BACKEND backend, which has no recovery-grade agent-state classifier, so '$1' cannot prove the agent actually stopped; refusing rather than reporting an unproven transition as done"
 }
 
@@ -1249,6 +1259,17 @@ do_relaunch() {
     || die "task $ID runs on the $BACKEND backend, where a thread keeps its conversation and a new turn or provider change continues the same agent, so no fresh replacement can be launched into its endpoint; 'interrupt' ends its turn, and a fresh task needs a teardown and a new dispatch"
   resolve_relaunch_profile
 
+  # hc relaunches only a crewmate or scout whose terminal already holds an idle
+  # shell: nothing here stops an hc agent (`exit` refuses on hc), so a live,
+  # unreadable, or gone terminal refuses before the transaction starts.
+  if [ "$BACKEND" = hc ]; then
+    [ "$KIND" != secondmate ] \
+      || die "task $ID is a secondmate on the hc backend, which has no relaunch for secondmates; a secondmate's recovery is owned by the secondmate respawn path"
+    state=$(fm_control_relaunch_agent_state hc "$T")
+    [ "$state" = dead ] \
+      || die "task $ID's hc terminal reads '$state'; an hc relaunch needs a terminal positively proven to hold no agent (an idle shell with a readable process scan), so it refuses a live, unreadable, finished, or missing one rather than risk two agents on one worktree"
+  fi
+
   case "$KIND" in
     ship|scout)
       RELAUNCH_BRIEF="$DATA/$ID/brief.md"
@@ -1281,7 +1302,11 @@ do_relaunch() {
   journal_write noted "${CHECKPOINT_LINES[@]}" "$note_line"
 
   journal_write stopping "${CHECKPOINT_LINES[@]}" "$note_line"
-  exit_result=$(do_exit)
+  if [ "$BACKEND" = hc ]; then
+    exit_result=already-stopped
+  else
+    exit_result=$(do_exit)
+  fi
   journal_write exited "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
 
   # The launch owner (fm-spawn --relaunch) clears the previous incarnation's

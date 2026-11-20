@@ -368,6 +368,30 @@ fm_control_backend_state_verified() {  # <backend>
   return 1
 }
 
+# Whether a RELAUNCH may treat <backend>'s agent-state reading as proof. It is
+# fm_control_backend_state_verified plus hc, whose reading is trusted only to
+# ADOPT an idle shell (`dead`): hc can launch a replacement into a terminal it
+# proved agent-free, but `exit` and `interrupt` stay refused there because
+# nothing in this plane has verified an hc agent stopping.
+fm_control_backend_relaunch_state_verified() {  # <backend>
+  fm_control_backend_state_verified "${1-}" && return 0
+  [ "${1-}" = hc ]
+}
+
+# fm_control_relaunch_agent_state <backend> <target>: fm_backend_agent_state for
+# a relaunch gate. hc's `dead` also means "a shell, and the process-group scan
+# found no harness", which an unreadable scan fakes
+# (fm_backend_hc_group_has_agent returns false for both), so hc `dead` stands
+# only while that scan is readable; otherwise it reads `unreadable` and refuses.
+fm_control_relaunch_agent_state() {  # <backend> <target>
+  local backend=${1-} target=${2-} state
+  state=$(fm_backend_agent_state "$backend" "$target")
+  if [ "$backend" = hc ] && [ "$state" = dead ]; then
+    fm_backend_source hc && fm_backend_hc_group_scan_readable "$target" || state=unreadable
+  fi
+  printf '%s' "$state"
+}
+
 # Whether <backend> can stop an agent for `exit`. T3 Code cannot: it has no
 # composer for the harness exit command, and its Orchestrator V2 `/mcp` tools
 # offer no session stop, only a turn interrupt that leaves the thread idle and
@@ -391,7 +415,7 @@ fm_control_backend_exit_supported() {  # <backend>
 # fm_control_backend_state_verified first.
 fm_control_backend_relaunch_supported() {  # <backend>
   case "${1-}" in
-    tmux|herdr|rex) return 0 ;;
+    tmux|herdr|rex|hc) return 0 ;;
   esac
   return 1
 }
@@ -500,6 +524,9 @@ fm_control_endpoint_absence_verdict() {  # <backend> <target> [meta]
         missing) printf 'gone\t' ;;
         *) printf 'unproven\tthe T3 server could not be reached to re-read thread %s' "$target" ;;
       esac
+      ;;
+    hc)
+      printf 'unproven\thc cannot prove a terminal gone or finished is safe to replace, and a relaunch only adopts a terminal that still holds an idle shell'
       ;;
     *)
       printf 'unproven\tbackend %s has no recovery-grade classifier, so absence cannot be proven on it at all' "'$backend'"

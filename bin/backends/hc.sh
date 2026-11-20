@@ -575,6 +575,20 @@ EOF
   printf 'ambiguous'
 }
 
+# fm_backend_hc_group_scan_readable: whether <target>'s foreground process and
+# the process table can both be read, so a "no harness in the group" answer
+# from fm_backend_hc_group_has_agent is a real finding rather than a failed
+# read. A relaunch gate calls it before it trusts a shell as agent-free.
+fm_backend_hc_group_scan_readable() {  # <target>
+  local json pid pgid
+  json=$(fm_backend_hc_get "$1") || return 1
+  pid=$(printf '%s' "$json" | jq -r '.foreground.pid // empty | tostring' 2>/dev/null)
+  case "$pid" in ''|*[!0123456789]*) return 1 ;; esac
+  pgid=$(LC_ALL=C ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+  [ -n "$pgid" ] || return 1
+  [ -n "$(LC_ALL=C ps -A -o pid=,pgid=,comm= 2>/dev/null)" ]
+}
+
 # fm_backend_hc_group_has_agent: whether any other process in <pid>'s process
 # group classifies as a harness. Positive evidence only.
 fm_backend_hc_group_has_agent() {  # <pid>
