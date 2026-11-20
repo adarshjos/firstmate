@@ -139,7 +139,6 @@ write_atomic() {  # <dest>: copy stdin to dest through a temp file
   return 1
 }
 
-# Rewrite the stage record from a jq filter and its --arg/--argjson pairs.
 record_update() {  # <record> <filter> [jq-args...]
   local rec=$1 filter=$2 out
   shift 2
@@ -244,7 +243,7 @@ cmd_fanout() {
       die 2 "role '$role' is not an optional role of stage '$stage'"
     roles+=("$role")
   done
-  roles_json=$(printf '%s\n' "${roles[@]}" | jq -R . | jq -sc .)
+  roles_json=$(printf '%s\n' "${roles[@]}" | jq -nRc '[inputs]')
 
   digest=$({ cat "$question"; [ -z "$evidence" ] || cat "$evidence"; } | hash_stdin)
 
@@ -364,13 +363,10 @@ cmd_join() {
     done
     rm -rf "$tmp"
   else
-    files=""
-    local i=0
-    for id in "${sorted[@]}"; do
-      files="${files}${id}	$(hash_stdin < "${reports[$i]}")
-"
-      i=$((i + 1))
-    done
+    local i
+    files=$(for i in "${!sorted[@]}"; do
+      printf '%s\t%s\n' "${sorted[$i]}" "$(hash_stdin < "${reports[$i]}")"
+    done)
   fi
 
   local json

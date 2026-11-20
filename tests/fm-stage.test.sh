@@ -35,7 +35,7 @@ new_case() {
   printf 'EVIDENCE-LINE: the repo has one queue today.\n' > "$HOME_DIR/evidence.md"
   cat > "$HOME_DIR/fake-spawn" <<'SH'
 #!/usr/bin/env bash
-# Records one line per call. Fails when $FAKE_FAIL_FILE names the lane's role.
+# Records one line per call. Fails when $FAKE_LOG_DIR/fail-role names the lane's role.
 printf '%s\n' "$*" >> "$FAKE_LOG_DIR/spawn.log"
 if [ -f "$FAKE_LOG_DIR/fail-role" ] && grep -q -- "--role $(cat "$FAKE_LOG_DIR/fail-role") " <<<"$* "; then
   echo "fake spawn: refusing" >&2
@@ -105,13 +105,12 @@ finish_child() {  # <child-id> [no-report]
   printf '# Report from %s\nBody of %s.\n' "$1" "$1" > "$HOME_DIR/data/$1/report.md"
 }
 
-spawn_count() {
-  if [ -f "$HOME_DIR/spawn.log" ]; then wc -l < "$HOME_DIR/spawn.log" | tr -d ' '; else echo 0; fi
+log_lines() {  # <log-file>
+  if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi
 }
 
-blind_count() {
-  if [ -f "$HOME_DIR/blind.log" ]; then wc -l < "$HOME_DIR/blind.log" | tr -d ' '; else echo 0; fi
-}
+spawn_count() { log_lines "$HOME_DIR/spawn.log"; }
+blind_count() { log_lines "$HOME_DIR/blind.log"; }
 
 test_fanout_spawns_each_required_role_with_the_stage_record() {
   new_case fanout-basic
