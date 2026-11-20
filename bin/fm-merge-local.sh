@@ -9,10 +9,11 @@
 # locally instead of via a GitHub PR). It is the one sanctioned exception to hard
 # rule #1 "never run state-changing git in projects/", and it is narrow: it only
 # runs for mode=local-only tasks, only after the captain approves (or yolo=on
-# auto-approves), and only as a clean fast-forward. A diverged branch needs a
-# rebase and a new task/approval record under bin/fm-dod-lib.sh's head-latching
-# contract before landing. See AGENTS.md prime directives,
-# project management, and task lifecycle.
+# auto-approves), and only as a clean fast-forward. A branch rebased onto the
+# default branch with the same patch keeps the approval (bin/fm-dod-rebind.sh
+# records the superseded head); any other change needs a new task/approval
+# record under bin/fm-dod-lib.sh's head-latching contract before landing. See
+# AGENTS.md prime directives, project management, and task lifecycle.
 # The task's existing per-task control lock serializes the captain-hold check
 # through that fast-forward. A still-held or unreadable row refuses before the
 # merge, so a captain approval must be recorded as an `answer --release` before
@@ -135,9 +136,22 @@ project_git_dir=$(git -C "$PROJ" rev-parse --absolute-git-dir) || {
 }
 MERGE_PROJECT_LOCK="$project_git_dir/fm-local-landing.lock"
 fm_lock_acquire_wait "$MERGE_PROJECT_LOCK"
-local_head_matches || { echo "error: branch $BRANCH differs from the recorded local done head; refusing" >&2; exit 1; }
-
 DEFAULT=$(default_branch) || { echo "error: cannot determine default branch for $PROJ; expected origin/HEAD, main, or master" >&2; exit 1; }
+if ! local_head_matches; then
+  # A clean rebase of the approved patch keeps the approval; any other head
+  # change refuses. bin/fm-dod-rebind.sh owns the rule and the pin rewrite.
+  rebind_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-dod-rebind.sh" "$ID" --base "$DEFAULT" --merge-locked 2>&1) || {
+    echo "error: branch $BRANCH differs from the recorded local done head; refusing" >&2
+    printf '%s\n' "$rebind_out" >&2
+    exit 1
+  }
+  MERGE_HEAD=$(fm_dod_local_done_head "$META") || {
+    echo "error: missing or malformed local done head for task $ID after rebind" >&2
+    exit 1
+  }
+  local_head_matches || { echo "error: branch $BRANCH differs from the recorded local done head; refusing" >&2; exit 1; }
+fi
 
 # The project's main checkout must be on its default branch and clean, so the
 # fast-forward lands predictably (firstmate never writes here otherwise).

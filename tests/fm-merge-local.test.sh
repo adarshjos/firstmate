@@ -51,6 +51,33 @@ assert_refused() {
   [ ! -e "$PROJ/approved.txt" ] || fail 'refusal left approved files behind'
 }
 
+rebind() {
+  FM_ROOT_OVERRIDE="$HOME_DIR" FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
+    bash "$ROOT/bin/fm-dod-rebind.sh" local-task
+}
+
+# Main moves on, so the worker rebases the approved commit: a new commit id
+# that carries the same patch.
+rebase_onto_moved_main() {
+  printf 'moved\n' > "$PROJ/moved.txt"
+  git -C "$PROJ" add moved.txt
+  git -C "$PROJ" commit -q -m moved
+  BASE=$(git -C "$PROJ" rev-parse HEAD)
+  git -C "$WT" rebase -q "$BASE" || return 1
+  Y=$(git -C "$WT" rev-parse HEAD)
+  [ "$Y" != "$X" ]
+}
+
+assert_pin() {  # <head> <superseded|none>
+  [ "$(fm_dod_local_done_head "$META")" = "$1" ] || fail "pin is not $1"
+  if [ "$2" = none ]; then
+    assert_no_regex '^local_done_head_superseded=' "$META" 'a refusal recorded a superseded head'
+  else
+    [ "$(grep '^local_done_head_superseded=' "$META" | tail -1 | cut -d= -f2-)" = "$2" ] \
+      || fail "superseded head is not $2"
+  fi
+}
+
 test_branch_advance_does_not_change_approval() {
   make_case advanced
   record_done || fail 'done head was not accepted'
@@ -308,7 +335,73 @@ SH
   pass 'two approved tasks with the same tree cannot roll back a successful landing'
 }
 
-fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
+test_rebind_then_land_after_clean_rebase() {
+  local out
+  make_case rebind
+  record_done || fail 'done head was not accepted'
+  rebase_onto_moved_main || fail 'fixture rebase failed'
+  out=$(rebind 2>&1) || fail "rebind refused a clean rebase of the same patch: $out"
+  assert_pin "$Y" "$X"
+  land >/dev/null || fail 'the rebased head did not land'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$Y" ] || fail 'landing did not use the rebased head'
+  [ "$(cat "$PROJ/approved.txt")" = 'approved X' ] || fail 'landing did not update the checkout'
+  [ -z "$(git -C "$PROJ" status --porcelain)" ] || fail 'landing left a dirty checkout'
+  pass 'a clean rebase of the same patch plus the rebind command lands'
+}
+
+test_landing_carries_approval_across_clean_rebase() {
+  local out
+  make_case carry
+  record_done || fail 'done head was not accepted'
+  rebase_onto_moved_main || fail 'fixture rebase failed'
+  out=$(land 2>&1) || fail "landing refused a clean rebase of the same patch: $out"
+  assert_pin "$Y" "$X"
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$Y" ] || fail 'landing did not use the rebased head'
+  pass 'landing carries the approval across a clean rebase and records the superseded head'
+}
+
+test_edited_patch_is_refused() {
+  make_case edited
+  record_done || fail 'done head was not accepted'
+  rebase_onto_moved_main || fail 'fixture rebase failed'
+  printf 'edited X\n' > "$WT/approved.txt"
+  git -C "$WT" reset -q --soft HEAD~1
+  git -C "$WT" commit -q -a -m 'X edited'
+  rebind >/dev/null 2>&1 && fail 'rebind accepted an edited patch'
+  assert_pin "$X" none
+  assert_refused
+  assert_pin "$X" none
+  pass 'an edited patch is refused by the rebind command and by landing'
+}
+
+test_non_fast_forward_is_refused() {
+  make_case non-ff
+  record_done || fail 'done head was not accepted'
+  rebase_onto_moved_main || fail 'fixture rebase failed'
+  printf 'again\n' > "$PROJ/again.txt"
+  git -C "$PROJ" add again.txt
+  git -C "$PROJ" commit -q -m again
+  BASE=$(git -C "$PROJ" rev-parse HEAD)
+  rebind >/dev/null 2>&1 && fail 'rebind accepted a head that does not fast-forward main'
+  assert_pin "$X" none
+  assert_refused
+  assert_pin "$X" none
+  pass 'a rebased head that no longer fast-forwards main is refused'
+}
+
+test_readiness_refusal_restores_the_old_pin() {
+  make_case restore
+  record_done || fail 'done head was not accepted'
+  rebase_onto_moved_main || fail 'fixture rebase failed'
+  git -C "$WT" checkout -q --detach "$BASE"
+  rebind >/dev/null 2>&1 && fail 'rebind passed readiness for a worker copy off the rebased head'
+  assert_pin "$X" none
+  pass 'a readiness refusal restores the old pin and records no superseded head'
+}
+
+fm_test_run test_rebind_then_land_after_clean_rebase test_landing_carries_approval_across_clean_rebase \
+  test_edited_patch_is_refused test_non_fast_forward_is_refused test_readiness_refusal_restores_the_old_pin \
+  test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks
