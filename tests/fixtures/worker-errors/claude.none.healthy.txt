@@ -1,0 +1,12 @@
+● Update(bin/example.sh)
+  ⎿  Updated bin/example.sh with 2 additions and 1 removal
+
+● Bash(bash tests/example.test.sh)
+  ⎿  ok 1 - example
+     ok 2 - another example
+
+● All tests pass. Writing the done line now.
+
+╭──────────────────────────────────────────────╮
+│ >                                            │
+╰──────────────────────────────────────────────╯

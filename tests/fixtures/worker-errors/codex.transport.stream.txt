@@ -1,0 +1,4 @@
+• Running the focused test now.
+
+■ stream disconnected before completion: error sending request for url (https://api.openai.com/v1/responses)
+  Reconnecting... 2/5

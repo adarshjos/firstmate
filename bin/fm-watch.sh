@@ -120,6 +120,10 @@
 #   stale: <window> (unread firstmate instruction: ...)
 #   stale: <window> (steering-inbox ladder bookkeeping unwritable: ...)
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
+#   stale: <window> (worker <class>: ...)
+#                          a worker error episode ended in a keyed blocked line
+#                          (worker_error_tick owns the nudge backoff, the block
+#                          and the repeated-retry rule)
 #                          steering-inbox recovery; bin/fm-task-inbox-lib.sh owns
 #                          delivery-attempt, busy-deferral, and unavailable-endpoint policy
 #   check: <script>: <out> authenticated check output, always actionable
@@ -287,6 +291,8 @@ WATCH_HOME_EXISTED=0
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
 . "$SCRIPT_DIR/fm-busy-lib.sh"
+# shellcheck source=bin/fm-worker-error-lib.sh
+. "$SCRIPT_DIR/fm-worker-error-lib.sh"
 # Steering-inbox loss detection: bin/fm-task-inbox-lib.sh owns the record,
 # doorbell, re-ring ladder, and unavailable-endpoint contracts; this watcher
 # supplies their live endpoint and busy checks plus wake emission
@@ -3237,6 +3243,188 @@ worktree_written_after_epoch() {  # <task> <epoch>
   [ -n "$hit" ]
 }
 
+# Worker error episodes. bin/fm-worker-error-lib.sh classifies the pane tail;
+# this tick owns every action. state/.werr-<key> holds the episode (class, since,
+# nudges, last, blocked, sig, polls). transport and server share one episode:
+# after each backoff in the retry policy (60 180 600 s) with the pane still
+# showing the error, one fire-and-forget continue steer; after the last backoff
+# with no recovery, one keyed blocked line. auth and permission_wait block at
+# once. The nudge count is written before the steer, so a failed write sends
+# nothing and no steer is ever repeated. Never relaunches a worker.
+# A retry line that repeats (same digit-folded signature twice in the tail or on
+# FM_WORKER_ERROR_REPEAT_POLLS polls) stops a busy pane counting as busy, because
+# a harness retry loop animates forever; a busy pane without that repeat holds
+# the clock. rate_limit opens or clears nothing, because its loose text can mask
+# a real error in the same window; none clears the episode.
+# Returns 0 when the episode owns this window for this poll.
+WERR_BACKOFF=
+worker_error_now() {
+  local n=${FM_NOW:-}
+  case "$n" in ''|*[!0-9]*) fm_epoch_seconds_to n ;; esac
+  printf '%s' "$n"
+}
+
+worker_error_backoff() {  # sets WERR_BACKOFF once; call it in the current shell, not in $(...)
+  local json tok ok=1
+  if [ -z "$WERR_BACKOFF" ]; then
+    WERR_BACKOFF=${FM_WORKER_ERROR_BACKOFF:-}
+    if [ -z "$WERR_BACKOFF" ] && json=$(fm_run_timed 5 "$SCRIPT_DIR/fm-pipeline-policy.sh" query retry 2>/dev/null); then
+      WERR_BACKOFF=$(printf '%s' "$json" | jq -r '.transport.backoff_secs // [] | map(tostring) | join(" ")' 2>/dev/null || true)
+    fi
+    for tok in $WERR_BACKOFF; do
+      case "$tok" in ''|*[!0-9]*) ok=0 ;; esac
+    done
+    if [ "$ok" -eq 0 ] || [ -z "$WERR_BACKOFF" ]; then WERR_BACKOFF="60 180 600"; fi
+  fi
+}
+
+werr_get() {  # <state-file> <field>
+  sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1
+}
+
+werr_episode() {  # <class> -> episode name; transport and server share one
+  case "$1" in
+    transport|server) printf 'transport' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Drop an episode. One that had blocked the worker also closes its keyed blocked
+# line, unless firstmate already closed it, so no open decision outlives the error.
+worker_error_clear() {  # <state-file> <task>
+  local sf=$1 task=$2 prev slug statusf
+  [ -e "$sf" ] || return 0
+  if [ "$(werr_get "$sf" blocked)" = 1 ]; then
+    prev=$(werr_get "$sf" class)
+    case "$prev" in
+      auth) slug=worker-auth ;;
+      permission_wait) slug=worker-permission ;;
+      *) slug="worker-$prev" ;;
+    esac
+    statusf="$STATE/$task.status"
+    if status_open_decisions "$statusf" | grep -q "^${slug}"$'\t'; then
+      fm_wake_status_append_self_announced "$STATE" "$statusf" \
+        "resolved [key=$slug]: the pane no longer shows the error" || true
+    fi
+  fi
+  rm -f "$sf"
+}
+
+werr_put() {  # <state-file> <class> <since> <nudges> <last> <blocked> <sig> <polls>
+  printf 'class=%s\nsince=%s\nnudges=%s\nlast=%s\nblocked=%s\nsig=%s\npolls=%s\n' \
+    "$2" "$3" "$4" "$5" "$6" "$7" "$8" > "$1" 2>/dev/null
+}
+
+worker_error_nudge() {  # <window> <task>
+  local w=$1 task=$2 rec
+  rec=$(fm_task_inbox_write "$STATE" "$task" \
+    "Continue. The last model call failed with a transient API error. Resume the task where it stopped and do not repeat any step that already completed." \
+    fire-and-forget) || return 1
+  fm_task_inbox_ring "$(window_backend "$w")" "$w" "$rec" "$(window_label "$w")" >/dev/null 2>&1 || true
+}
+
+# Append one keyed blocked line for the worker and wake firstmate once. wake
+# exits the cycle, so the caller records the episode before calling this.
+worker_error_block() {  # <window> <task> <slug> <class> <detail>
+  local w=$1 task=$2 slug=$3 class=$4 detail=$5 statusf append_rc reason
+  statusf="$STATE/$task.status"
+  fm_wake_status_append_self_announced "$STATE" "$statusf" "blocked [key=$slug]: $detail"
+  append_rc=$?
+  [ "$append_rc" -eq 0 ] || [ "$append_rc" -eq 1 ] || exit 1
+  reason="stale: $w (worker $class: $detail)"
+  fm_wake_append stale "$w" "$reason" || exit 1
+  wake "$reason"
+}
+
+worker_error_act() {  # <window> <task> <key> <class> <line> <sig> <repeats> <busy-now>
+  local w=$1 task=$2 key=$3 class=$4 line=$5 sig=$6 repeats=$7 busy=$8
+  local sf="$STATE/.werr-$key" now prev since nudges last psig polls
+  local -a backoff
+  local count wait_secs polls_max=${FM_WORKER_ERROR_REPEAT_POLLS:-3}
+  case "$polls_max" in ''|*[!0-9]*|0) polls_max=3 ;; esac
+  case "$class" in
+    transport|server|auth|permission_wait) ;;
+    rate_limit) return 1 ;;
+    *) worker_error_clear "$sf" "$task"; return 1 ;;
+  esac
+  now=$(worker_error_now)
+  prev=$(werr_get "$sf" class)
+  if [ "$(werr_get "$sf" blocked)" = 1 ]; then
+    [ "$(werr_episode "$prev")" != "$(werr_episode "$class")" ] || return 0
+    # The error class changed: close the old keyed blocked line before the new episode.
+    worker_error_clear "$sf" "$task"
+    prev=''
+  fi
+  ! stale_is_terminal "$w" "$STATE" || return 1
+  # Tool output can quote an auth error while the worker is healthy and busy.
+  [ "$class" != auth ] || [ "$busy" -ne 0 ] || return 1
+  case "$class" in
+    auth|permission_wait)
+      werr_put "$sf" "$class" "$now" 0 "$now" 1 '' 0 || return 1
+      if [ "$class" = auth ]; then
+        worker_error_block "$w" "$task" worker-auth "$class" \
+          "model API refused the worker's key, so log the worker in or fix its key: $line"
+      else
+        worker_error_block "$w" "$task" worker-permission "$class" "waiting on a permission prompt: $line"
+      fi
+      return 0
+      ;;
+  esac
+  case "$prev" in
+    transport|server)
+      since=$(werr_get "$sf" since); nudges=$(werr_get "$sf" nudges); last=$(werr_get "$sf" last)
+      psig=$(werr_get "$sf" sig); polls=$(werr_get "$sf" polls)
+      ;;
+    *) since=$now nudges=0 last=$now psig='' polls=0 ;;
+  esac
+  case "$since" in ''|*[!0-9]*) since=$now ;; esac
+  case "$nudges" in ''|*[!0-9]*) nudges=0 ;; esac
+  case "$last" in ''|*[!0-9]*) last=$now ;; esac
+  case "$polls" in ''|*[!0-9]*) polls=0 ;; esac
+  if [ -n "$sig" ] && [ "$sig" = "$psig" ]; then polls=$((polls + 1)); else polls=1; fi
+  if [ "$busy" -eq 0 ] && [ "$repeats" -lt 2 ] && [ "$polls" -lt "$polls_max" ]; then
+    # Busy and not looping: the harness is retrying on its own, so hold the clock.
+    werr_put "$sf" "$class" "$since" "$nudges" "$now" 0 "$sig" "$polls" || true
+    return 1
+  fi
+  worker_error_backoff
+  read -r -a backoff <<< "$WERR_BACKOFF"
+  count=${#backoff[@]}
+  if [ "$nudges" -lt "$count" ]; then wait_secs=${backoff[$nudges]}; else wait_secs=${backoff[$((count - 1))]}; fi
+  if [ $((now - last)) -ge "$wait_secs" ]; then
+    if [ "$nudges" -lt "$count" ]; then
+      werr_put "$sf" "$class" "$since" $((nudges + 1)) "$now" 0 "$sig" "$polls" || return 0
+      worker_error_nudge "$w" "$task" || true
+      return 0
+    fi
+    werr_put "$sf" "$class" "$since" "$nudges" "$now" 1 "$sig" "$polls" || return 0
+    worker_error_block "$w" "$task" "worker-$class" "$class" \
+      "model API error persisted after $nudges continue nudges: $line"
+    return 0
+  fi
+  werr_put "$sf" "$class" "$since" "$nudges" "$last" 0 "$sig" "$polls" || true
+  return 0
+}
+
+worker_error_tick() {  # <window> <task> <key> <tail40> <busy-now>
+  local w=$1 task=$2 key=$3 tail=$4 busy=$5 tailf class line sig repeats harness
+  [ -n "$task" ] || return 1
+  tailf="$STATE/.werr-tail-$key"
+  printf '%s\n' "$tail" > "$tailf" 2>/dev/null || return 1
+  harness=$(window_harness "$w")
+  class=$(fm_worker_error_class "$harness" "$tailf")
+  line='' sig='' repeats=0
+  case "$class" in
+    transport|server|auth|permission_wait)
+      line=$(fm_worker_error_line "$harness" "$tailf")
+      sig=$(fm_worker_error_signature "$harness" "$tailf")
+      repeats=$(fm_worker_error_repeat_count "$harness" "$tailf")
+      ;;
+  esac
+  rm -f "$tailf"
+  worker_error_act "$w" "$task" "$key" "$class" "$line" "$sig" "$repeats" "$busy"
+}
+
 # Check and heartbeat cadence must survive actionable exits and restarts: the
 # watcher may be relaunched before in-memory counters reach their threshold on a
 # busy fleet. Persist the schedule as file mtimes instead.
@@ -4637,6 +4825,13 @@ EOF
     # content cannot suppress stale detection. Read once per window per poll and
     # reused below so a busy verdict is consistent within one cycle.
     if window_is_busy "$w" "$tail40"; then busy_now=0; else busy_now=1; fi
+    # A worker whose model API is failing is owned by its error episode
+    # (worker_error_tick), not by the ordinary stale triage below.
+    if [ "$kind" != secondmate ] && ! afk_present && worker_error_tick "$w" "$task" "$key" "$tail40" "$busy_now"; then
+      printf '%s' "$h" > "$hf"
+      echo 0 > "$cf"
+      continue
+    fi
     if [ "$h" = "$prev" ]; then
       n=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$cf"

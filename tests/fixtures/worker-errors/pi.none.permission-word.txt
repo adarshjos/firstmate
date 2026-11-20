@@ -1,0 +1,3 @@
+assistant: the policy file has a permission required flag per tool.
+assistant: running the focused test now.
+ok 1 - example

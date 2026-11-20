@@ -1,0 +1,7 @@
+tool_call bash
+
+Permission Required
+  Tool: bash
+  Command: git push origin main
+
+  Allow once   Allow always   Deny

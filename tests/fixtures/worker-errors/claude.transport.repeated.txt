@@ -1,0 +1,10 @@
+● Running the focused test now.
+
+  ⎿  API Error: Connection lost mid-response
+  ⎿  Retrying in 4 seconds… (attempt 1/10)
+  ⎿  API Error: Connection lost mid-response
+  ⎿  Retrying in 8 seconds… (attempt 2/10)
+  ⎿  API Error: Connection lost mid-response
+  ⎿  Retrying in 16 seconds… (attempt 3/10)
+
+✻ Waiting… (esc to interrupt)

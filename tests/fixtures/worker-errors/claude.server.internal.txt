@@ -1,0 +1,8 @@
+● Running the focused test now.
+
+  ⎿  API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}
+  ⎿  Retrying in 4 seconds… (attempt 1/10)
+
+╭──────────────────────────────────────────────╮
+│ >                                            │
+╰──────────────────────────────────────────────╯

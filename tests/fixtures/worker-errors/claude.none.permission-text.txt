@@ -1,0 +1,3 @@
+● The Pi worker policy shows Permission Required before a bash call.
+● Running the focused test now.
+  ⎿  ok 1 - example

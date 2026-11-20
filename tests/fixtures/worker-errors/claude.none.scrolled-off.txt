@@ -1,0 +1,21 @@
+  ⎿  API Error: Connection lost mid-response
+  ⎿  Retrying in 4 seconds… (attempt 1/10)
+● Retry worked. Continuing with the edit.
+● Update(bin/example.sh)
+  ⎿  Updated bin/example.sh with 2 additions
+● Update(bin/example.sh)
+  ⎿  Updated bin/example.sh with 3 additions
+● Bash(bash tests/example.test.sh)
+  ⎿  ok 1 - example
+● Bash(shellcheck bin/example.sh)
+  ⎿  (No output)
+● Bash(git diff --stat)
+  ⎿  bin/example.sh | 5 +++--
+● Bash(git add -A)
+  ⎿  (No content)
+● Bash(git commit -m "fix(example): tidy")
+  ⎿  [fm/example abc1234] fix(example): tidy
+● Writing the done line now.
+╭──────────────────────────────────────────────╮
+│ >                                            │
+╰──────────────────────────────────────────────╯

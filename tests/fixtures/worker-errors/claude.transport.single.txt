@@ -1,0 +1,5 @@
+● Running the focused test now.
+
+  ⎿  API Error: Connection lost mid-response
+
+✻ Waiting… (esc to interrupt)

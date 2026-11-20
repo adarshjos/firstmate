@@ -1,0 +1,10 @@
+● Update(bin/example.sh)
+  ⎿  Updated bin/example.sh with 2 additions
+
+● Running the focused test now.
+
+  ⎿  API Error: Connection lost mid-response
+
+╭──────────────────────────────────────────────╮
+│ >                                            │
+╰──────────────────────────────────────────────╯

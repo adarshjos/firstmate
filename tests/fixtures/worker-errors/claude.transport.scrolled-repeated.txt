@@ -1,0 +1,12 @@
+  ⎿  API Error: Connection lost mid-response
+  ⎿  Retrying in 4 seconds… (attempt 1/10)
+  ⎿  API Error: Connection lost mid-response
+  ⎿  Retrying in 8 seconds… (attempt 2/10)
+  ⎿  API Error: Connection lost mid-response
+● The retry worked. Running the long build now.
+● Bash(make build)
+  ⎿  compiling module one
+  ⎿  compiling module two
+  ⎿  compiling module three
+  ⎿  compiling module four
+✻ Working… (esc to interrupt)
