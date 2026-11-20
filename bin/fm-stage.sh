@@ -26,7 +26,7 @@
 # (`<lane> <reason>`). When all are ready it runs data/blind-merge/blind.sh over
 # the reports (sorted by lane id) if the stage's `blind` is true, and writes
 # inputs.json last, so inputs.json is the join marker: a rerun with it present
-# is a no-op that writes nothing. A failed blinding leaves no output.
+# is a no-op that writes nothing. A failed blinding writes no inputs.json, so a retry runs it again.
 # inputs.json lists each blinded file's name and sha256 and names no lane or
 # role. After the merge, reveal with the same arguments blind.sh got:
 #   blind.sh --seed <parent>/<stage>/<attempt> --out <stage-dir> --reveal <reports sorted by lane id>
@@ -254,7 +254,7 @@ cmd_fanout() {
   if [ -f "$rec" ]; then
     jq -e --arg d "$digest" '.input_digest == $d' "$rec" >/dev/null ||
       die 2 "stage '$stage' of '$parent' already fanned out for attempt $attempt with a different question or evidence pack; use --attempt <n> for a new round"
-    jq -e --argjson r "$roles_json" '.roles == $r' "$rec" >/dev/null ||
+    jq -e --argjson r "$roles_json" '(.roles | sort) == ($r | sort)' "$rec" >/dev/null ||
       die 2 "stage '$stage' of '$parent' already fanned out for attempt $attempt with a different role set; use --attempt <n> for a new round"
   else
     mkdir -p "$dir" || die 1 "cannot create $dir"

@@ -186,6 +186,19 @@ test_fanout_with_a_repeated_role_counts_the_lane_once() {
   pass "a role named twice in --with is one lane and one blinded input"
 }
 
+test_fanout_resume_accepts_the_same_optional_roles_in_another_order() {
+  new_case fanout-with-order
+  jq '.roles.inspector = .roles.debugger | .stages.council.optional += ["inspector"]' "$FIXTURE" > "$HOME_DIR/config/crew-dispatch.json"
+  fanout par council --with debugger inspector
+  expect_code 0 "$RC" "first fanout: $ERR"
+  fanout par council --with inspector debugger
+  expect_code 0 "$RC" "the same roles in another order should resume: $ERR"
+  assert_equals 5 "$(spawn_count)" "no lane spawns twice"
+  fanout par council --with debugger
+  expect_code 2 "$RC" "a different role set is still refused"
+  pass "a rerun with the same optional roles in another order is not a different role set"
+}
+
 test_fanout_rerun_is_a_no_op() {
   new_case fanout-rerun
   fanout par council
@@ -399,6 +412,7 @@ fm_test_run \
   test_fanout_writes_one_filled_brief_and_dispatch_record_per_lane \
   test_fanout_with_adds_an_optional_role_and_refuses_unknown \
   test_fanout_with_a_repeated_role_counts_the_lane_once \
+  test_fanout_resume_accepts_the_same_optional_roles_in_another_order \
   test_fanout_rerun_is_a_no_op \
   test_fanout_resumes_after_a_failed_spawn \
   test_fanout_refuses_bad_input \
