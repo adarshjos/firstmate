@@ -4,7 +4,7 @@
 # secondmate children are all created from the mate's home.
 set -u
 
-# shellcheck source=tests/lib.sh
+# shellcheck source=tests/secondmate-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/secondmate-helpers.sh"
 
 TEARDOWN="$ROOT/bin/fm-teardown.sh"
@@ -81,14 +81,10 @@ seed_case() {
 }
 
 run_forced_retirement() {  # <case> <mate-id>
-  local dir=$1 id=$2 rc
-  set +e
+  local dir=$1 id=$2
   FAKE_HC_DIR="$dir/hc" PATH="$dir/fakebin:$PATH" FM_HC_BIN="$dir/fakebin/hc" \
     FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" \
     "$TEARDOWN" "$id" --force > "$dir/out" 2> "$dir/err"
-  rc=$?
-  set -e
-  return "$rc"
 }
 
 test_forced_retirement_closes_hc_children_as_the_mate() {
