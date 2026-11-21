@@ -370,7 +370,7 @@ EOF
 sets_file_times() {
   local f
   for f in "$1" $(sed -nE 's#^[[:space:]]*(\.|source)[[:space:]].*/([A-Za-z0-9_.-]*\.sh).*#tests/\2#p' "$1" | grep -v '/lib\.sh$'); do
-    [ -f "$f" ] && grep -Eq 'touch +-[tdr]|utime|fm_touch_epoch|SetFile' "$f" && return 0
+    [ -f "$f" ] && grep -Eq 'touch( +-[A-Za-z]+)* +(-[A-Za-z]*[tdr]|--(date|reference))|utime|fm_touch_epoch|SetFile' "$f" && return 0
   done
   return 1
 }

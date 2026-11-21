@@ -36,10 +36,10 @@ fm_land_gate_run() {  # <task-id> [gate-args...]
 
 fm_test_command() {  # <meta> <brief> [<tree>]
   local cmd
-  cmd=$(grep '^test_command=' "$1" 2>/dev/null | tail -n 1)
+  cmd=$(grep '^test_command=' "$1" 2>/dev/null | tail -n 1) || cmd=
   cmd=${cmd#test_command=}
   if [ -z "$cmd" ] && [ -f "$2" ]; then
-    cmd=$(sed -n 's/^Land gate test command: //p' "$2" | head -n 1)
+    cmd=$(sed -n 's/^Land gate test command: //p' "$2" | head -n 1) || cmd=
   fi
   if [ -z "$cmd" ] && [ -n "${3:-}" ] && grep -q '^test:' "$3/Makefile" 2>/dev/null; then
     cmd='make test'

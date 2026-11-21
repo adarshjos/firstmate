@@ -426,7 +426,7 @@ test_focus_area_paths_come_from_text_not_urls() {
 
 test_tests_that_set_file_times_never_run() {
   new_world file-times docs/a.md
-  commit_file tests/t.test.sh '# touch -t 200001010000 f
+  commit_file tests/t.test.sh '# touch -ct 200001010000 f
 echo t >> "$FAKE_DIR/ran"'
   commit_file tests/h-helpers.sh '# utime helper'
   commit_file tests/u.test.sh '. "$(dirname "$0")/h-helpers.sh"
