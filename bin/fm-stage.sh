@@ -157,7 +157,7 @@ spawn_lane() {  # <role> <id>; uses fanout's variables
   spec="$DATA/$id/.stage-spec.$$"
   {
     printf 'You are the %s lane of the %s stage (attempt %s).\n' "$role" "$stage" "$attempt"
-    printf 'Answer the question above on your own. Other lanes answer the same question; work only from this brief and the evidence pack.\n'
+    printf 'Answer the question above on your own. Other lanes answer the same question; never read their output.\n'
     if [ -n "$evidence" ]; then
       printf '\nEvidence pack:\n'
       cat "$evidence"
