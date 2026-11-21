@@ -136,33 +136,22 @@ test_query_role() {
   pass "query role prints the role profile"
 }
 
-test_query_toolset() {
+test_query_stage() {
   local out
-  out=$(bash "$TOOL" query toolset architect-a --file "$FIXTURE") || fail "query toolset failed"
-  [ "$(printf '%s' "$out" | jq -r '.disallowed[0]')" = "Agent" ] || fail "query toolset wrong entry: $out"
-  out=$(bash "$TOOL" query toolset scout --file "$FIXTURE") || fail "query toolset scout failed"
-  [ "$(printf '%s' "$out" | jq -r .tools)" = "read,grep,find,ls" ] || fail "query toolset scout wrong entry: $out"
-  pass "query toolset prints the entry for the role's harness"
-}
-
-test_query_mode_and_stage() {
-  local out
-  out=$(bash "$TOOL" query mode quick --file "$FIXTURE") || fail "query mode failed"
-  [ "$out" = "$(printf 'plan-implement\nreview\nland')" ] || fail "query mode wrong stages: $out"
   out=$(bash "$TOOL" query stage council --file "$FIXTURE") || fail "query stage failed"
   [ "$(printf '%s' "$out" | jq -r '.roles | join(",")')" = "architect-a,architect-b,doc-specialist" ] || fail "query stage wrong roles: $out"
-  pass "query mode lists stages and query stage prints the stage"
+  pass "query stage prints the stage"
 }
 
 test_query_sections() {
   local section out
-  for section in review retry concurrency; do
+  for section in review retry; do
     out=$(bash "$TOOL" query "$section" --file "$FIXTURE") || fail "query $section failed"
     printf '%s' "$out" | jq -e . > /dev/null || fail "query $section is not JSON: $out"
   done
   [ "$(bash "$TOOL" query review --file "$FIXTURE" | jq -r .pr_agent_max_rounds)" = "3" ] || fail "query review wrong rounds"
   [ "$(bash "$TOOL" query review --file "$FIXTURE" | jq -r '.safety_paths | join(",")')" = "bin/,.agents/skills/" ] || fail "query review wrong safety_paths"
-  pass "query review, retry and concurrency print their sections"
+  pass "query review and retry print their sections"
 }
 
 test_query_unknown_name_exits_one() {
@@ -211,8 +200,7 @@ fm_test_run \
   test_legacy_file_passes \
   test_default_file_follows_config_override \
   test_query_role \
-  test_query_toolset \
-  test_query_mode_and_stage \
+  test_query_stage \
   test_query_sections \
   test_query_unknown_name_exits_one \
   test_query_refuses_an_invalid_file \

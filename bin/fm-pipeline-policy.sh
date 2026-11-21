@@ -5,34 +5,30 @@
 # Usage:
 #   fm-pipeline-policy.sh validate [--file <path>]
 #   fm-pipeline-policy.sh query role <role> [--file <path>]
-#   fm-pipeline-policy.sh query toolset <role> [--file <path>]
-#   fm-pipeline-policy.sh query mode <mode> [--file <path>]
 #   fm-pipeline-policy.sh query stage <stage> [--file <path>]
-#   fm-pipeline-policy.sh query review|retry|concurrency [--file <path>]
+#   fm-pipeline-policy.sh query review|retry [--file <path>]
 #
 # The file defaults to $CONFIG/crew-dispatch.json ($CONFIG is
 # FM_CONFIG_OVERRIDE, else $FM_HOME/config). Every section below is optional,
 # so a file that holds only `rules` and `default` stays valid.
 #
 # Sections checked:
-#   roles        name -> {harness, toolset, model?, effort?, skills?}; the
-#                toolset must exist and hold an entry for the role's harness.
+#   roles        name -> {harness, toolset, model?, effort?}; the toolset must
+#                exist and hold an entry for the role's harness.
 #   toolsets     name -> {<harness> -> object}.
 #   modes        name -> non-empty list of stage names.
-#   stages       name -> {roles, optional?, join?, blind?}; roles is non-empty
-#                and every listed role, optional ones included, is defined.
-#   review       required, ready_line, skip_file, pr_agent_max_rounds (integer >= 1),
-#                high_risk_paths and safety_paths (lists of path patterns that
-#                bin/fm-review-flow.sh reads; both optional), and test_map (path
-#                pattern -> list of test files; optional).
+#   stages       name -> {roles, optional?, blind?}; roles is non-empty and
+#                every listed role, optional ones included, is defined.
+#   review       pr_agent_max_rounds (integer >= 1), high_risk_paths and
+#                safety_paths (lists of path patterns that bin/fm-review-flow.sh
+#                reads; both optional), and test_map (path pattern -> list of
+#                test files; optional).
 #   retry        name -> {backoff_secs? (non-negative integers), then?}.
-#   concurrency  same_files.
 #   rules[].role when present, must name a defined role.
 # Mode stage names are not required to appear under `stages`: only some
 # stages run roles.
 #
-# query validates first, then prints the role profile, the toolset entry for
-# the role's harness, the mode's stages one per line, or the named section as
+# query validates first, then prints the role profile or the named section as
 # compact JSON.
 #
 # Exit: 0 ok; 1 query names something the file does not define; 2 usage error
@@ -64,7 +60,7 @@ def nonempty_strs: strs and length > 0;
 def count: type == "number" and . == floor and . >= 0;
 
 . as $root
-| (["roles", "toolsets", "modes", "stages", "review", "retry", "concurrency"]
+| (["roles", "toolsets", "modes", "stages", "review", "retry"]
   | map(. as $k | select($root | has($k)) | select(($root[$k] | type) != "object")
         | "\($k) must be an object")) as $shape
 | if ($shape | length) > 0 then $shape[] else
@@ -78,7 +74,6 @@ def count: type == "number" and . == floor and . >= 0;
             (if ($r.value.toolset | isstr) | not then "role \($r.key) needs a toolset" else empty end),
             (if ($r.value | has("model")) and (($r.value.model | isstr) | not) then "role \($r.key) model must be a non-empty string" else empty end),
             (if ($r.value | has("effort")) and (($r.value.effort | isstr) | not) then "role \($r.key) effort must be a non-empty string" else empty end),
-            (if ($r.value | has("skills")) and (($r.value.skills | strs) | not) then "role \($r.key) skills must be a list of names" else empty end),
             (if ($r.value.toolset | isstr) and ($r.value.harness | isstr) then
                if ($toolsets | has($r.value.toolset)) | not then
                  "role \($r.key): toolset \($r.value.toolset) is not defined"
@@ -109,7 +104,6 @@ def count: type == "number" and . == floor and . >= 0;
                  $s.value.optional[] | select(in($roles) | not) | "stage \($s.key): unknown optional role \(.)"
                else "stage \($s.key): optional must be a list of role names" end
              else empty end),
-            (if ($s.value | has("join")) and (($s.value.join | isstr) | not) then "stage \($s.key): join must be a non-empty string" else empty end),
             (if ($s.value | has("blind")) and (($s.value.blind | type) != "boolean") then "stage \($s.key): blind must be true or false" else empty end)
           end),
 
@@ -120,13 +114,10 @@ def count: type == "number" and . == floor and . >= 0;
        else empty end),
 
       ((.review // {}) as $v
-        | (if ($v | has("required")) and (($v.required | strs) | not) then "review.required must be a list of names" else empty end),
-          (if ($v | has("ready_line")) and (($v.ready_line | strs) | not) then "review.ready_line must be a list of strings" else empty end),
-          (if ($v | has("high_risk_paths")) and (($v.high_risk_paths | strs) | not) then "review.high_risk_paths must be a list of non-empty path patterns" else empty end),
+        | (if ($v | has("high_risk_paths")) and (($v.high_risk_paths | strs) | not) then "review.high_risk_paths must be a list of non-empty path patterns" else empty end),
           (if ($v | has("safety_paths")) and (($v.safety_paths | strs) | not) then "review.safety_paths must be a list of non-empty path patterns" else empty end),
           (if ($v | has("test_map")) and (($v.test_map | type == "object" and all($v.test_map[]; strs)) | not)
            then "review.test_map must map path patterns to lists of test file paths" else empty end),
-          (if ($v | has("skip_file")) and (($v.skip_file | isstr) | not) then "review.skip_file must be a non-empty string" else empty end),
           (if ($v | has("pr_agent_max_rounds")) and (($v.pr_agent_max_rounds | count and . >= 1) | not)
            then "review.pr_agent_max_rounds must be an integer of at least 1" else empty end)),
 
@@ -136,10 +127,7 @@ def count: type == "number" and . == floor and . >= 0;
             (if ($e.value | has("backoff_secs")) and (($e.value.backoff_secs | type == "array" and all(.[]; count)) | not)
              then "retry.\($e.key).backoff_secs must be a list of non-negative integers" else empty end),
             (if ($e.value | has("then")) and (($e.value.then | isstr) | not) then "retry.\($e.key).then must be a non-empty string" else empty end)
-          end),
-
-      ((.concurrency // {}) as $c
-        | if ($c | has("same_files")) and (($c.same_files | isstr) | not) then "concurrency.same_files must be a non-empty string" else empty end)
+          end)
     )
   end
 '
@@ -215,21 +203,13 @@ case "$sub" in
   query)
     [ -n "$pos1" ] || die_usage "query needs a kind"
     case "$pos1" in
-      role|toolset|mode|stage) [ -n "$pos2" ] || die_usage "query $pos1 needs a name" ;;
-      review|retry|concurrency) [ -z "$pos2" ] || die_usage "query $pos1 takes no name" ;;
+      role|stage) [ -n "$pos2" ] || die_usage "query $pos1 needs a name" ;;
+      review|retry) [ -z "$pos2" ] || die_usage "query $pos1 takes no name" ;;
       *) die_usage "unknown query kind $pos1" ;;
     esac
     validate_file "$file" || exit 2
     case "$pos1" in
       role) query_json "$file" '.roles[$n] // empty' "role $pos2" --arg n "$pos2" ;;
-      toolset)
-        query_json "$file" '(.roles[$n] // empty) as $r | .toolsets[$r.toolset][$r.harness] // empty' "role $pos2" --arg n "$pos2"
-        ;;
-      mode)
-        out=$(jq -r --arg n "$pos2" '.modes[$n] // empty | .[]' "$file") || exit 2
-        [ -n "$out" ] || { printf 'fm-pipeline-policy: mode %s is not defined in %s\n' "$pos2" "$file" >&2; exit 1; }
-        printf '%s\n' "$out"
-        ;;
       stage) query_json "$file" '.stages[$n] // empty' "stage $pos2" --arg n "$pos2" ;;
       *) query_json "$file" ".$pos1 // empty" "$pos1" ;;
     esac
