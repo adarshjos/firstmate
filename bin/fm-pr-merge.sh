@@ -685,7 +685,7 @@ if [ "$FM_BACKLOG_META_SPAWN_GEN" != "$MERGE_EXPECTED_SPAWN_GEN" ]; then
 fi
 
 # --mode pr leaves the tests to CI. Skips are the gate's own business
-# (data/<id>/gate-skips), so only exit 0 passes. A refusal here precedes every
+# (a `Land gate skip:` brief line), so only exit 0 passes. A refusal here precedes every
 # metadata write and forge call.
 run_land_gate() {
   local file="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/land-gate" gate out rc=0

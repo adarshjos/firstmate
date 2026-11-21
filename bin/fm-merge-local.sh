@@ -173,7 +173,7 @@ if ! git -C "$PROJ" merge-base --is-ancestor "$before" "$MERGE_HEAD"; then
   exit 1
 fi
 
-# Skips are the gate's own business (data/<id>/gate-skips), so only exit 0 passes.
+# Skips are the gate's own business (a `Land gate skip:` brief line), so only exit 0 passes.
 run_land_gate() {
   local file="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/land-gate" gate out rc=0
   [ -e "$file" ] || [ -L "$file" ] || return 0
