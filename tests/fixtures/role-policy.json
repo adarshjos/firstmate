@@ -1,0 +1,5 @@
+{"rules":[],"default":{"harness":"claude"},
+ "roles":{"architect-a":{"harness":"claude","model":"claude-opus-5-5","effort":"high","toolset":"research"}},
+ "toolsets":{"research":{"claude":{"disallowed":["Agent"]}}},
+ "modes":{"full":["council"]},
+ "stages":{"council":{"roles":["architect-a"]}}}

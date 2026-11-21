@@ -157,13 +157,7 @@ EOF
 test_dispatched_event_carries_the_stage_fields() {
   local rows out
   make_case on-stage on
-  cat > "$HOME_DIR/config/crew-dispatch.json" <<'JSON'
-{"rules":[],"default":{"harness":"claude"},
- "roles":{"architect-a":{"harness":"claude","model":"claude-opus-5-5","effort":"high","toolset":"research"}},
- "toolsets":{"research":{"claude":{"disallowed":["Agent"]}}},
- "modes":{"full":["council"]},
- "stages":{"council":{"roles":["architect-a"]}}}
-JSON
+  cp "$ROOT/tests/fixtures/role-policy.json" "$HOME_DIR/config/crew-dispatch.json"
   printf '{"task":"%s","status":"off"}\n' "$TASK" > "$HOME_DIR/data/$TASK/dispatch-resolution.json"
   out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off \
     --harness claude --model claude-opus-5-5 --effort high --role architect-a --stage council \
@@ -174,7 +168,9 @@ JSON
   pass "flag on: spawn records the stage record on the task.dispatched event"
 }
 
-test_dispatched_stage_record_is_additive_and_validated() {
+STAGE_MEMBERS='"parent","mode","stage","role","attempt","effort","toolset","input_digest","extra"'
+
+test_dispatched_stage_record_is_additive() {
   local rows
   make_case on-stage-writer on
   in_home "$ROOT/bin/fm-fleet-ledger.sh" dispatched staged ship sample claude claude-opus-5-5 /tmp/wt \
@@ -182,20 +178,30 @@ test_dispatched_stage_record_is_additive_and_validated() {
     || fail "a dispatched call with a stage record was refused"
   in_home "$ROOT/bin/fm-fleet-ledger.sh" dispatched plain ship sample claude "" /tmp/wt \
     || fail "a dispatched call with no stage record was refused"
-  rows=$(ledger_rows '[.task, .harness, (keys | map(select(IN("parent","mode","stage","role","attempt","effort","toolset","input_digest","extra"))) | length)]')
-  assert_equals "$(cat <<EOF
-["staged","claude",8]
-["plain","claude",0]
-EOF
-)" "$rows" "stage members: the writer keeps only the documented ones, and none without a record"
+  rows=$(ledger_rows "[.task, .harness, (keys | map(select(IN($STAGE_MEMBERS))) | length)]")
+  assert_equals "$(printf '["staged","claude",8]\n["plain","claude",0]')" "$rows" \
+    "stage members: the writer keeps only the documented ones, and none without a record"
+  pass "flag on: the stage record is optional and filtered to its documented members"
+}
+
+test_dispatched_stage_record_drops_mistyped_members() {
+  make_case on-stage-typed on
   in_home "$ROOT/bin/fm-fleet-ledger.sh" dispatched typed ship sample claude "" /tmp/wt \
     '{"role":"r","attempt":"abc","stage":["x"],"parent":null,"toolset":""}' \
     || fail "a dispatched call with mistyped stage members was refused"
-  assert_equals '["role"]' "$(jq -c 'select(.task == "typed") | del(.v, .ts, .event, .task, .kind, .project, .harness, .model, .worktree, .harness_fp) | keys' "$HOME_DIR/state/fleet-ledger.jsonl")" "mistyped stage members are dropped, not recorded"
+  assert_equals '["role"]' "$(ledger_rows "keys | map(select(IN($STAGE_MEMBERS)))")" \
+    "mistyped stage members are dropped, not recorded"
+  pass "flag on: mistyped stage members are dropped"
+}
+
+test_dispatched_malformed_stage_record_writes_nothing() {
+  make_case on-stage-malformed on
+  in_home "$ROOT/bin/fm-fleet-ledger.sh" dispatched plain ship sample claude "" /tmp/wt \
+    || fail "a dispatched call with no stage record was refused"
   in_home "$ROOT/bin/fm-fleet-ledger.sh" dispatched broken ship sample claude "" /tmp/wt 'not json' 2>/dev/null \
     && fail "a malformed stage record was accepted"
-  assert_equals 3 "$(wc -l < "$HOME_DIR/state/fleet-ledger.jsonl" | tr -d ' ')" "a malformed stage record must write no row"
-  pass "flag on: the stage record is optional, filtered to its documented members, and malformed input writes nothing"
+  assert_equals 1 "$(wc -l < "$HOME_DIR/state/fleet-ledger.jsonl" | tr -d ' ')" "a malformed stage record must write no row"
+  pass "flag on: a malformed stage record writes nothing"
 }
 
 test_flag_on_records_a_pr_merge_once() {
@@ -461,7 +467,9 @@ test_harness_fingerprint_is_an_optional_member_old_readers_ignore() {
 test_flag_on_records_the_task_lifecycle
 test_dispatched_worktree_is_additive
 test_dispatched_event_carries_the_stage_fields
-test_dispatched_stage_record_is_additive_and_validated
+test_dispatched_stage_record_is_additive
+test_dispatched_stage_record_drops_mistyped_members
+test_dispatched_malformed_stage_record_writes_nothing
 test_flag_on_records_a_pr_merge_once
 test_flag_on_records_a_pr_registration
 test_worker_status_line_is_recorded_when_written

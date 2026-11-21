@@ -546,20 +546,9 @@ test_recorded_dispatch_selection_allows_recorded_override() {
   pass "a task override with its reason permits a different launch and is recorded"
 }
 
-# Whole-line match: assert_grep is a substring test, so `role=a` would pass on `xrole=ab`.
-assert_meta_line() {  # <meta> <key=value> <msg>
-  grep -Fx -- "$2" "$1" >/dev/null || fail "$3"
-}
-
 # A fixture pipeline policy: the role profiles bin/fm-pipeline-policy.sh reads.
 enable_role_policy() {  # <home>
-  cat > "$1/config/crew-dispatch.json" <<'JSON'
-{"rules":[],"default":{"harness":"claude"},
- "roles":{"architect-a":{"harness":"claude","model":"claude-opus-5-5","effort":"high","toolset":"research"}},
- "toolsets":{"research":{"claude":{"disallowed":["Agent"]}}},
- "modes":{"full":["council"]},
- "stages":{"council":{"roles":["architect-a"]}}}
-JSON
+  cp "$ROOT/tests/fixtures/role-policy.json" "$1/config/crew-dispatch.json"
 }
 
 # The resolver recorded `off`, so only the role profile can catch a drift.
@@ -602,8 +591,8 @@ test_role_profile_override_launches_and_records_reason() {
     --role architect-a --dispatch-override 'captain asked for sonnet here'
   expect_code 0 "$ROLE_STATUS" "a recorded override should permit a differing launch: $ROLE_OUT"
   assert_grep 'dispatch_override=captain asked for sonnet here' "$HOME_DIR/state/$ROLE_ID.meta" "override reason missing"
-  assert_grep 'role=architect-a' "$HOME_DIR/state/$ROLE_ID.meta" "role missing from the overridden launch"
-  assert_grep 'model=claude-sonnet-5-5' "$HOME_DIR/state/$ROLE_ID.meta" "meta must record the model actually launched"
+  assert_line "$HOME_DIR/state/$ROLE_ID.meta" 'role=architect-a' "role missing from the overridden launch"
+  assert_line "$HOME_DIR/state/$ROLE_ID.meta" 'model=claude-sonnet-5-5' "meta must record the model actually launched"
   pass "a role profile override launches and records its reason and the real model"
 }
 
@@ -621,13 +610,13 @@ test_role_profile_match_records_the_stage_record_in_meta() {
     --role architect-a --stage council --parent par --pipeline-mode full --attempt 2 --input-digest sha256:abc123
   expect_code 0 "$ROLE_STATUS" "flags equal to the role profile should launch: $ROLE_OUT"
   meta="$HOME_DIR/state/$ROLE_ID.meta"
-  assert_meta_line "$meta" 'role=architect-a' "role missing"
-  assert_meta_line "$meta" 'parent=par' "parent missing"
-  assert_meta_line "$meta" 'stage=council' "stage missing"
-  assert_meta_line "$meta" 'stage_mode=full' "pipeline mode missing"
-  assert_meta_line "$meta" 'attempt=2' "attempt missing"
-  assert_meta_line "$meta" 'toolset=research' "toolset missing"
-  assert_meta_line "$meta" 'input_digest=sha256:abc123' "input digest missing"
+  assert_line "$meta" 'role=architect-a' "role missing"
+  assert_line "$meta" 'parent=par' "parent missing"
+  assert_line "$meta" 'stage=council' "stage missing"
+  assert_line "$meta" 'stage_mode=full' "pipeline mode missing"
+  assert_line "$meta" 'attempt=2' "attempt missing"
+  assert_line "$meta" 'toolset=research' "toolset missing"
+  assert_line "$meta" 'input_digest=sha256:abc123' "input digest missing"
   assert_no_grep 'dispatch_override=' "$meta" "a matching launch should record no override"
   pass "a matching role launch records the stage record in the task meta"
 }
@@ -655,7 +644,7 @@ test_ship_spawn_records_the_test_command() {
   printf 'Land gate test command: make check\n' >> "$HOME_DIR/data/$id/brief.md"
   run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" >/dev/null \
     || fail 'a ship spawn with a test command line should launch'
-  assert_meta_line "$HOME_DIR/state/$id.meta" 'test_command=make check' 'the brief test command was not recorded'
+  assert_line "$HOME_DIR/state/$id.meta" 'test_command=make check' 'the brief test command was not recorded'
   pass 'a ship spawn records the brief test command in the task meta'
 }
 
@@ -692,23 +681,32 @@ JSON
   pass "a role whose toolset name is not plain is refused before any task record"
 }
 
-test_role_refuses_on_a_secondmate_and_in_a_batch() {
+test_role_refuses_on_a_secondmate() {
   role_spawn role-secondmate --secondmate --role architect-a
   expect_code 1 "$ROLE_STATUS" "--role on a secondmate should be refused: $ROLE_OUT"
   assert_contains "$ROLE_OUT" 'never a secondmate' "secondmate refusal was not named"
   assert_absent "$HOME_DIR/state/$ROLE_ID.meta" "a secondmate --role should refuse before task publication"
-  role_spawn role-batch --harness claude --model claude-opus-5-5 --effort high
+  pass "--role is refused on a secondmate launch"
+}
+
+test_role_refuses_in_a_batch() {
+  local rec
+  ROLE_ID=role-batch-z16
+  rec=$(make_spawn_case role-batch claude "$ROLE_ID")
+  read_case_record "$rec"
+  enable_role_policy "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$ROLE_ID" off
   ROLE_OUT=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
     "$ROLE_ID=$PROJ_DIR" --harness claude --model claude-opus-5-5 --effort high --role architect-a 2>&1)
   expect_code 1 "$?" "--role in a batch should be refused: $ROLE_OUT"
   assert_contains "$ROLE_OUT" 'cannot apply to a batch' "batch refusal was not named"
-  pass "--role is refused on a secondmate launch and in a batch dispatch"
+  pass "--role is refused in a batch dispatch"
 }
 
 test_stage_flags_without_a_role_refuse() {
   role_spawn role-missing --harness claude --model claude-opus-5-5 --effort high --stage council
   expect_code 1 "$ROLE_STATUS" "stage flags with no role should be refused: $ROLE_OUT"
-  assert_contains "$ROLE_OUT" '--role' "spawn did not name the missing --role"
+  assert_contains "$ROLE_OUT" 'need --role' "spawn did not name the missing --role"
   pass "stage flags without --role are refused"
 }
 
@@ -3257,7 +3255,8 @@ test_role_profile_match_records_the_stage_record_in_meta
 test_task_without_a_role_records_no_stage_keys
 test_stage_flags_without_a_role_refuse
 test_role_with_an_unplain_toolset_name_refuses
-test_role_refuses_on_a_secondmate_and_in_a_batch
+test_role_refuses_on_a_secondmate
+test_role_refuses_in_a_batch
 test_ship_spawn_records_the_test_command
 test_empty_role_and_bad_attempt_refuse
 test_recorded_dispatch_selection_leaves_unset_effort_unbound

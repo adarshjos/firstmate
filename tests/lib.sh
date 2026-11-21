@@ -1019,6 +1019,12 @@ assert_grep() {
   grep -F -- "$1" "$2" >/dev/null || fail "$3"
 }
 
+# assert_line <file> <line> <msg>: <file> must hold <line> as a whole line
+# (assert_grep would also match `xrole=ab` for `role=a`).
+assert_line() {
+  grep -Fx -- "$2" "$1" >/dev/null || fail "$3"
+}
+
 # assert_no_grep <pattern> <file> <msg>: fixed-string grep must NOT match.
 assert_no_grep() {
   ! grep -F -- "$1" "$2" >/dev/null || fail "$3"
