@@ -19,6 +19,7 @@ make_case() {  # <name> -> echoes the case dir
     "$dir/hc" "$dir/project"
   git init -q "$dir/project"
   fm_fake_hc "$(fm_fakebin "$dir")"
+  : > "$dir/hc/calls.log"
   printf '%s\n' "$dir"
 }
 
