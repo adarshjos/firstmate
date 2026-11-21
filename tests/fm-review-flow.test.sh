@@ -424,6 +424,7 @@ test_focus_area_paths_come_from_text_not_urls() {
   pass "findings take paths from the focus-area text and ignore URLs"
 }
 
+# shellcheck disable=SC2016  # $FAKE_DIR expands when the flow runs the test files
 test_tests_that_set_file_times_never_run() {
   new_world file-times docs/a.md
   commit_file tests/t.test.sh '# touch -ct 200001010000 f
