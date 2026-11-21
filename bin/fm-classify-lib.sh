@@ -2879,11 +2879,10 @@ FM_WORKTREE_WRITE_TIMEOUT=${FM_WORKTREE_WRITE_TIMEOUT:-10}
 # a hung mount costs the escalation nothing but the bound. -xdev holds that walk to the
 # worktree's own filesystem rather than descending into a nested network or container
 # mount, so a write that lands only under such a mount is one more negative outcome.
-crew_worktree_written_since() {  # <id> <state> <anchor-file>
-  local id=$1 state=$2 anchor=$3 wt kind name hit bound
+crew_worktree_written() {  # <id> <state> <find time test> <operand>
+  local id=$1 state=$2 timetest=$3 operand=$4 wt kind name hit bound
   local -a names=() prune=()
   [ -n "$id" ] || return 1
-  [ -f "$anchor" ] || return 1
   wt=$(grep '^worktree=' "$state/$id.meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
   [ -n "$wt" ] && [ -d "$wt" ] || return 1
   kind=$(grep '^kind=' "$state/$id.meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
@@ -2900,12 +2899,25 @@ crew_worktree_written_since() {  # <id> <state> <anchor-file>
   case "$bound" in ''|*[!0-9]*|0) bound=10 ;; esac
   if [ "${#prune[@]}" -gt 0 ]; then
     hit=$(fm_run_timed "$bound" find "$wt" -xdev -maxdepth "$FM_WORKTREE_WRITE_MAXDEPTH" \
-      \( "${prune[@]}" \) -prune -o -type f -newer "$anchor" -print -quit 2>/dev/null || true)
+      \( "${prune[@]}" \) -prune -o -type f "$timetest" "$operand" -print -quit 2>/dev/null || true)
   else
     hit=$(fm_run_timed "$bound" find "$wt" -xdev -maxdepth "$FM_WORKTREE_WRITE_MAXDEPTH" \
-      -type f -newer "$anchor" -print -quit 2>/dev/null || true)
+      -type f "$timetest" "$operand" -print -quit 2>/dev/null || true)
   fi
   [ -n "$hit" ]
+}
+
+crew_worktree_written_since() {  # <id> <state> <anchor-file>
+  [ -f "$3" ] || return 1
+  crew_worktree_written "$1" "$2" -newer "$3"
+}
+
+# The cutoff as an epoch needs no file whose time was set. find -newermt takes a
+# local date string: BSD find rejects the GNU "@<epoch>" form.
+crew_worktree_written_after_epoch() {  # <id> <state> <epoch>
+  local when
+  when=$(date -r "$3" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -d "@$3" '+%Y-%m-%d %H:%M:%S' 2>/dev/null) || return 1
+  crew_worktree_written "$1" "$2" -newermt "$when"
 }
 
 # 0 (benign/absorb) if EVERY task referenced by a no-verb "signal:" wake is provably

@@ -120,12 +120,12 @@
 #   stale: <window> (unread firstmate instruction: ...)
 #   stale: <window> (steering-inbox ladder bookkeeping unwritable: ...)
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
+#                          steering-inbox recovery; bin/fm-task-inbox-lib.sh owns
+#                          delivery-attempt, busy-deferral, and unavailable-endpoint policy
 #   stale: <window> (worker <class>: ...)
 #                          a worker error episode ended in a keyed blocked line
 #                          (worker_error_tick owns the nudge backoff, the block
 #                          and the repeated-retry rule)
-#                          steering-inbox recovery; bin/fm-task-inbox-lib.sh owns
-#                          delivery-attempt, busy-deferral, and unavailable-endpoint policy
 #   check: <script>: <out> authenticated check output, always actionable
 #   check: open decision overdue: <task> key=<key> age=<seconds>s
 #                          opt-in config/open-decision-reminders record-age
@@ -3178,7 +3178,7 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
 # classify the pane, the recovery-grade endpoint probe confirms its agent is
 # still alive, AND the pane shows progress evidence inside one
 # STALE_ESCALATE_SECS window: its own status log written within it, or its own
-# task worktree written within it (crew_worktree_written_since, the same probe,
+# task worktree written within it (crew_worktree_written, the same probe,
 # prune list and depth the wedge timer's write deferral uses). An unknown-but-
 # alive pane with neither keeps surfacing on every new hash exactly as any
 # not-provably-working stale does, so a wedged pane that still animates is never
@@ -3205,42 +3205,11 @@ unknown_alive_stale_bound() {  # <window> <task>
 }
 
 unknown_alive_progressing() {  # <task>
-  local task=$1 now=${FM_NOW:-} status_m
-  case "$now" in ''|*[!0-9]*) fm_epoch_seconds_to now ;; esac
+  local task=$1 now status_m
+  now=$(watch_now)
   status_m=$(stat_mtime "$STATE/$task.status") || status_m=0
   [ "$status_m" -le "$now" ] && [ $(( now - status_m )) -lt "$STALE_ESCALATE_SECS" ] && return 0
-  worktree_written_after_epoch "$task" $(( now - STALE_ESCALATE_SECS ))
-}
-
-# Same probe, guards and bounds as crew_worktree_written_since, with the cutoff
-# as an epoch instead of an anchor file: find -newermt "@<epoch>" needs no file
-# whose time was set. Keep the two in step.
-worktree_written_after_epoch() {  # <task> <epoch>
-  local id=$1 cutoff=$2 meta wt kind name hit bound
-  local -a names=() prune=()
-  meta="$STATE/$id.meta"
-  wt=$(grep '^worktree=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
-  [ -n "$wt" ] && [ -d "$wt" ] || return 1
-  kind=$(grep '^kind=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
-  [ "$kind" != secondmate ] || return 1
-  if [ -e "$wt/.fm-secondmate-home" ] || [ -L "$wt/.fm-secondmate-home" ]; then
-    return 1
-  fi
-  read -r -a names <<< "$FM_WORKTREE_WRITE_PRUNE"
-  for name in ${names[@]+"${names[@]}"}; do
-    [ "${#prune[@]}" -eq 0 ] || prune+=( -o )
-    prune+=( -name "$name" )
-  done
-  bound=$FM_WORKTREE_WRITE_TIMEOUT
-  case "$bound" in ''|*[!0-9]*|0) bound=10 ;; esac
-  if [ "${#prune[@]}" -gt 0 ]; then
-    hit=$(fm_run_timed "$bound" find "$wt" -xdev -maxdepth "$FM_WORKTREE_WRITE_MAXDEPTH" \
-      \( "${prune[@]}" \) -prune -o -type f -newermt "@$cutoff" -print -quit 2>/dev/null || true)
-  else
-    hit=$(fm_run_timed "$bound" find "$wt" -xdev -maxdepth "$FM_WORKTREE_WRITE_MAXDEPTH" \
-      -type f -newermt "@$cutoff" -print -quit 2>/dev/null || true)
-  fi
-  [ -n "$hit" ]
+  crew_worktree_written_after_epoch "$task" "$STATE" $(( now - STALE_ESCALATE_SECS ))
 }
 
 # Worker error episodes. bin/fm-worker-error-lib.sh classifies the pane tail;
@@ -3258,7 +3227,7 @@ worktree_written_after_epoch() {  # <task> <epoch>
 # a real error in the same window; none clears the episode.
 # Returns 0 when the episode owns this window for this poll.
 WERR_BACKOFF=
-worker_error_now() {
+watch_now() {
   local n=${FM_NOW:-}
   case "$n" in ''|*[!0-9]*) fm_epoch_seconds_to n ;; esac
   printf '%s' "$n"
@@ -3289,18 +3258,22 @@ werr_episode() {  # <class> -> episode name; transport and server share one
   esac
 }
 
+# The key of an episode's blocked line, one name per class.
+werr_slug() {  # <class>
+  case "$1" in
+    auth) printf 'worker-auth' ;;
+    permission_wait) printf 'worker-permission' ;;
+    *) printf 'worker-%s' "$1" ;;
+  esac
+}
+
 # Drop an episode. One that had blocked the worker also closes its keyed blocked
 # line, unless firstmate already closed it, so no open decision outlives the error.
 worker_error_clear() {  # <state-file> <task>
-  local sf=$1 task=$2 prev slug statusf
+  local sf=$1 task=$2 slug statusf
   [ -e "$sf" ] || return 0
   if [ "$(werr_get "$sf" blocked)" = 1 ]; then
-    prev=$(werr_get "$sf" class)
-    case "$prev" in
-      auth) slug=worker-auth ;;
-      permission_wait) slug=worker-permission ;;
-      *) slug="worker-$prev" ;;
-    esac
+    slug=$(werr_slug "$(werr_get "$sf" class)")
     statusf="$STATE/$task.status"
     if status_open_decisions "$statusf" | grep -q "^${slug}"$'\t'; then
       fm_wake_status_append_self_announced "$STATE" "$statusf" \
@@ -3325,10 +3298,10 @@ worker_error_nudge() {  # <window> <task>
 
 # Append one keyed blocked line for the worker and wake firstmate once. wake
 # exits the cycle, so the caller records the episode before calling this.
-worker_error_block() {  # <window> <task> <slug> <class> <detail>
-  local w=$1 task=$2 slug=$3 class=$4 detail=$5 statusf append_rc reason
+worker_error_block() {  # <window> <task> <class> <detail>
+  local w=$1 task=$2 class=$3 detail=$4 statusf append_rc reason
   statusf="$STATE/$task.status"
-  fm_wake_status_append_self_announced "$STATE" "$statusf" "blocked [key=$slug]: $detail"
+  fm_wake_status_append_self_announced "$STATE" "$statusf" "blocked [key=$(werr_slug "$class")]: $detail"
   append_rc=$?
   [ "$append_rc" -eq 0 ] || [ "$append_rc" -eq 1 ] || exit 1
   reason="stale: $w (worker $class: $detail)"
@@ -3347,7 +3320,7 @@ worker_error_act() {  # <window> <task> <key> <class> <line> <sig> <repeats> <bu
     rate_limit) return 1 ;;
     *) worker_error_clear "$sf" "$task"; return 1 ;;
   esac
-  now=$(worker_error_now)
+  now=$(watch_now)
   prev=$(werr_get "$sf" class)
   if [ "$(werr_get "$sf" blocked)" = 1 ]; then
     [ "$(werr_episode "$prev")" != "$(werr_episode "$class")" ] || return 0
@@ -3362,10 +3335,10 @@ worker_error_act() {  # <window> <task> <key> <class> <line> <sig> <repeats> <bu
     auth|permission_wait)
       werr_put "$sf" "$class" "$now" 0 "$now" 1 '' 0 || return 1
       if [ "$class" = auth ]; then
-        worker_error_block "$w" "$task" worker-auth "$class" \
+        worker_error_block "$w" "$task" "$class" \
           "model API refused the worker's key, so log the worker in or fix its key: $line"
       else
-        worker_error_block "$w" "$task" worker-permission "$class" "waiting on a permission prompt: $line"
+        worker_error_block "$w" "$task" "$class" "waiting on a permission prompt: $line"
       fi
       return 0
       ;;
@@ -3398,7 +3371,7 @@ worker_error_act() {  # <window> <task> <key> <class> <line> <sig> <repeats> <bu
       return 0
     fi
     werr_put "$sf" "$class" "$since" "$nudges" "$now" 1 "$sig" "$polls" || return 0
-    worker_error_block "$w" "$task" "worker-$class" "$class" \
+    worker_error_block "$w" "$task" "$class" \
       "model API error persisted after $nudges continue nudges: $line"
     return 0
   fi
