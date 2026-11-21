@@ -201,7 +201,7 @@ wait_until() {
 }
 
 gateway_down() {  # <text>
-  printf '%s' "$1" | grep -Eiq 'gateway|connection|econn|timed out|timeout|could not resolve|unreachable|llm-token|service unavailable|50[234]|rate limit|network'
+  printf '%s' "$1" | grep -Eiq 'gateway|connection (refused|reset|timed out)|econn|timed out|could not resolve|unreachable|llm-token|service unavailable|(^|[^0-9A-Za-z])50[234]([^0-9A-Za-z]|$)|rate limit'
 }
 
 # --- policy ------------------------------------------------------------------
@@ -444,11 +444,12 @@ stage_pr_agent() {
     waiting)
       rounds=$(rec_get pr-agent rounds)
       reviewed=$(rec_get pr-agent reviewed_head)
-      if [ "$(head_sha)" = "$reviewed" ]; then
+      if [ "$(head_sha)" = "$reviewed" ] && ! wait_until "$WAIT" head_is_not "$reviewed"; then
         say "pr-agent round $rounds found safety-path findings; commit a fix, then run: $RERUN"
         exit 3
       fi
       ;;
+    fail) rounds=$(rec_get pr-agent rounds) ;;
   esac
   case "$rounds" in ''|*[!0-9]*) rounds=0 ;; esac
   while :; do

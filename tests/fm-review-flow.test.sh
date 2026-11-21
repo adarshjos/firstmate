@@ -303,6 +303,51 @@ test_other_review_failure_fails() {
   pass "a review failure that is not a gateway outage fails the stage"
 }
 
+test_stray_numbers_are_not_a_gateway_outage() {
+  new_world not-gateway docs/a.md
+  printf '2\n' > "$FAKE_DIR/review.rc"
+  printf 'review.sh: commit 502abc has no network of history, connection list empty\n' > "$FAKE_DIR/review.out"
+  simplify_done
+  run_flow
+  expect_rc "a failure that only resembles a gateway outage" 1
+  [ "$(rec pr-agent .status)" = fail ] || fail "pr-agent should record fail"
+  pass "a stray 502 or the word connection does not count as a gateway outage"
+}
+
+test_round_cap_survives_a_failed_round() {
+  new_world cap-fail docs/a.md
+  improve_with bin/fm-thing.sh
+  simplify_done
+  run_flow
+  expect_rc "round 1" 3
+  commit_fix
+  printf '2\n' > "$FAKE_DIR/review.rc"
+  printf 'review.sh: the working tree is not clean\n' > "$FAKE_DIR/review.out"
+  run_flow
+  expect_rc "round 2 fails" 1
+  [ "$(rec pr-agent .rounds)" = 1 ] || fail "a failed round must not count as finished"
+  rm "$FAKE_DIR/review.rc" "$FAKE_DIR/review.out"
+  run_flow
+  expect_rc "round 2 reruns" 0
+  [ "$(rec pr-agent .rounds)" = 2 ] || fail "the rerun should be round 2, record says $(rec pr-agent .rounds)"
+  [ "$(count review)" = 3 ] || fail "expected round 1, the failed attempt and round 2, ran $(count review)"
+  pass "a failed round does not reset the round count"
+}
+
+test_wait_polls_for_the_fix_commit() {
+  new_world wait-fix docs/a.md
+  improve_with bin/fm-thing.sh
+  simplify_done
+  run_flow
+  expect_rc "round 1" 3
+  ( sleep 2; commit_fix ) &
+  run_flow --wait 20
+  wait
+  expect_rc "fix commit lands during --wait" 0
+  [ "$(rec pr-agent .rounds)" = 2 ] || fail "round 2 should have run"
+  pass "--wait polls for the fix commit on a waiting rerun"
+}
+
 test_pi_runs_only_for_high_risk_paths() {
   new_world pi-low docs/a.md
   simplify_done
@@ -383,6 +428,9 @@ fm_test_run \
   test_cap_of_one_skips_round_two \
   test_gateway_failure_is_skipped_and_continues \
   test_other_review_failure_fails \
+  test_stray_numbers_are_not_a_gateway_outage \
+  test_round_cap_survives_a_failed_round \
+  test_wait_polls_for_the_fix_commit \
   test_pi_runs_only_for_high_risk_paths \
   test_final_record_feeds_the_ready_line \
   test_missing_policy_file_uses_defaults \
