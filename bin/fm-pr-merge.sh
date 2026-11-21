@@ -256,6 +256,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-merge-outcome-lib.sh
 . "$SCRIPT_DIR/fm-merge-outcome-lib.sh"
+# shellcheck source=bin/fm-land-gate-lib.sh
+. "$SCRIPT_DIR/fm-land-gate-lib.sh"
 # shellcheck source=bin/fm-merge-authority-lib.sh
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
@@ -684,26 +686,9 @@ if [ "$FM_BACKLOG_META_SPAWN_GEN" != "$MERGE_EXPECTED_SPAWN_GEN" ]; then
   exit 1
 fi
 
-# --mode pr leaves the tests to CI. Skips are the gate's own business
-# (a `Land gate skip:` brief line), so only exit 0 passes. A refusal here precedes every
-# metadata write and forge call.
-run_land_gate() {
-  local file="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/land-gate" gate out rc=0
-  [ -e "$file" ] || [ -L "$file" ] || return 0
-  gate=$(head -n 1 "$file" 2>/dev/null) || gate=
-  gate=${gate%$'\r'}
-  case "$gate" in
-    /*) ;;
-    *) echo "error: config/land-gate must hold one absolute gate path; refusing" >&2; return 1 ;;
-  esac
-  [ -f "$gate" ] && [ -x "$gate" ] || { echo "error: land gate $gate is not an executable file; refusing" >&2; return 1; }
-  out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$gate" --mode pr "$ID" </dev/null 2>&1) || rc=$?
-  [ "$rc" -ne 0 ] || return 0
-  printf '%s\n' "$out" >&2
-  echo "error: land gate refused task $ID (exit $rc); fix the failed checks and retry" >&2
-  return 1
-}
-run_land_gate || exit 1
+# --mode pr leaves the tests to CI. A refusal here precedes every metadata write and
+# forge call.
+fm_land_gate_run "$ID" --mode pr || exit 1
 
 # Reading the merge request state needs both tools. Report them together and
 # before anything is recorded, so a missing tool is a named prerequisite rather

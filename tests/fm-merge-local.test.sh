@@ -389,18 +389,18 @@ test_non_fast_forward_is_refused() {
   pass 'a rebased head that no longer fast-forwards main is refused'
 }
 
-test_readiness_refusal_restores_the_old_pin() {
+test_readiness_refusal_leaves_the_old_pin() {
   make_case restore
   record_done || fail 'done head was not accepted'
   rebase_onto_moved_main || fail 'fixture rebase failed'
   git -C "$WT" checkout -q --detach "$BASE"
   rebind >/dev/null 2>&1 && fail 'rebind passed readiness for a worker copy off the rebased head'
   assert_pin "$X" none
-  pass 'a readiness refusal restores the old pin and records no superseded head'
+  pass 'a readiness refusal leaves the old pin and records no superseded head'
 }
 
 # The stub records its arguments and the pin it sees, then exits with the
-# given status. config/land-gate names it, one path per file.
+# given status. config/land-gate holds its absolute path.
 install_gate() {  # <exit status>
   GATE_LOG="$CASE/gate.log"
   cat > "$CASE/gate.sh" <<SH
@@ -440,33 +440,6 @@ test_passing_gate_lands() {
   pass 'a passing gate lands the pinned head'
 }
 
-test_no_gate_config_lands_as_before() {
-  make_case gate-absent
-  record_done || fail 'gate fixture done was not accepted'
-  [ ! -e "$HOME_DIR/config/land-gate" ] || fail 'fixture has a gate config'
-  land >/dev/null || fail 'landing without config/land-gate refused'
-  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$X" ] || fail 'landing did not use X'
-  pass 'no config/land-gate lands as before'
-}
-
-test_unusable_gate_config_refuses() {
-  local value want out
-  for value in missing empty relative; do
-    make_case "gate-$value"
-    record_done || fail 'gate fixture done was not accepted'
-    want='must hold one absolute gate path'
-    case "$value" in
-      missing) printf '%s\n' "$CASE/no-such-gate" > "$HOME_DIR/config/land-gate"; want='is not an executable file' ;;
-      empty) : > "$HOME_DIR/config/land-gate" ;;
-      relative) printf 'gate.sh\n' > "$HOME_DIR/config/land-gate" ;;
-    esac
-    out=$(land 2>&1) || true
-    assert_contains "$out" "$want" "unusable gate config ($value) was refused for another reason"
-    assert_refused
-  done
-  pass 'a gate config that names no runnable absolute path refuses'
-}
-
 test_gate_runs_on_the_rebound_head() {
   make_case gate-rebind
   record_done || fail 'gate fixture done was not accepted'
@@ -477,24 +450,11 @@ test_gate_runs_on_the_rebound_head() {
   pass 'the gate runs after the rebind, on the rebased head'
 }
 
-test_crlf_gate_config_runs_the_gate() {
-  local out rc=0
-  make_case gate-crlf
-  record_done || fail 'gate fixture done was not accepted'
-  install_gate 1
-  printf '%s\r\n' "$CASE/gate.sh" > "$HOME_DIR/config/land-gate"
-  out=$(land 2>&1) || rc=$?
-  [ "$rc" -ne 0 ] || fail "a CRLF config line skipped the failing gate: $out"
-  [ "$(grep -c '^args=' "$GATE_LOG")" -eq 1 ] || fail 'a CRLF config line did not run the gate'
-  pass 'a CRLF line ending in config/land-gate still names the gate'
-}
-
 fm_test_run test_rebind_then_land_after_clean_rebase test_landing_carries_approval_across_clean_rebase \
-  test_edited_patch_is_refused test_non_fast_forward_is_refused test_readiness_refusal_restores_the_old_pin \
+  test_edited_patch_is_refused test_non_fast_forward_is_refused test_readiness_refusal_leaves_the_old_pin \
   test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \
-  test_failing_gate_refuses_without_changing_refs test_passing_gate_lands test_no_gate_config_lands_as_before \
-  test_unusable_gate_config_refuses test_gate_runs_on_the_rebound_head \
-  test_crlf_gate_config_runs_the_gate
+  test_failing_gate_refuses_without_changing_refs test_passing_gate_lands \
+  test_gate_runs_on_the_rebound_head

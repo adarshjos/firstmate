@@ -8,7 +8,6 @@ set -u
 
 TMP_ROOT=$(fm_test_tmproot fm-pr-merge-gate)
 PR_URL=https://github.com/fixture/repo/pull/5
-JQ_BIN=$(command -v jq) || fail 'these tests need jq on PATH'
 
 make_case() {
   local name=$1
@@ -18,9 +17,12 @@ make_case() {
   mkdir -p "$STATE_DIR" "$HOME_DIR/config" "$HOME_DIR/data" "$CASE/fakebin"
   fm_write_meta "$STATE_DIR/task-g1.meta" \
     kind=ship mode=direct-PR project="$CASE/project" spawn_gen=fixture-1
-  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexit 1\n' "$CASE/gh.log" > "$CASE/fakebin/gh"
+  cat > "$CASE/fakebin/gh" <<SH
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "$CASE/gh.log"
+exit 1
+SH
   chmod +x "$CASE/fakebin/gh"
-  ln -sf "$JQ_BIN" "$CASE/fakebin/jq"
   : > "$CASE/gh.log"
   GATE_LOG="$CASE/gate.log"
 }
@@ -63,51 +65,9 @@ test_passing_gate_proceeds_past_the_gate() {
   install_gate 0
   out=$(merge 2>&1)
   [ "$(cat "$GATE_LOG")" = 'args=--mode pr task-g1' ] || fail 'gate was not run once with --mode pr and the task id'
-  assert_not_contains "$out" 'land gate' 'a passing gate was reported as a refusal'
+  assert_not_contains "$out" 'land gate refused' 'a passing gate was reported as a refusal'
+  assert_contains "$out" 'named head cannot be verified' 'the run did not get past the gate to the next check'
   pass 'a passing gate lets the run continue'
 }
 
-test_no_gate_config_proceeds_as_before() {
-  local out
-  make_case absent
-  out=$(merge 2>&1)
-  assert_not_contains "$out" 'land gate' 'a home with no config/land-gate met a gate'
-  [ ! -e "$GATE_LOG" ] || fail 'a gate ran with no config/land-gate'
-  pass 'no config/land-gate runs no gate'
-}
-
-test_unusable_gate_config_refuses() {
-  local value out rc
-  for value in missing empty relative; do
-    make_case "unusable-$value"
-    case "$value" in
-      missing) printf '%s\n' "$CASE/no-such-gate" > "$HOME_DIR/config/land-gate" ;;
-      empty) : > "$HOME_DIR/config/land-gate" ;;
-      relative) printf 'gate.sh\n' > "$HOME_DIR/config/land-gate" ;;
-    esac
-    rc=0
-    out=$(merge 2>&1) || rc=$?
-    [ "$rc" -ne 0 ] || fail "unusable gate config ($value) did not refuse: $out"
-    case "$value" in
-      missing) assert_contains "$out" 'is not an executable file' "unusable gate config ($value) was refused for another reason" ;;
-      *) assert_contains "$out" 'must hold one absolute gate path' "unusable gate config ($value) was refused for another reason" ;;
-    esac
-    [ ! -s "$CASE/gh.log" ] || fail "unusable gate config ($value) reached the forge"
-  done
-  pass 'a gate config that names no runnable absolute path refuses'
-}
-
-test_crlf_gate_config_runs_the_gate() {
-  local out
-  make_case crlf
-  install_gate 1
-  printf '%s\r\n' "$CASE/gate.sh" > "$HOME_DIR/config/land-gate"
-  out=$(merge 2>&1)
-  [ "$(cat "$GATE_LOG")" = 'args=--mode pr task-g1' ] || fail 'a CRLF config line did not run the gate'
-  assert_contains "$out" 'land gate refused task task-g1' 'the gate verdict was not honored'
-  pass 'a CRLF line ending in config/land-gate still names the gate'
-}
-
-fm_test_run test_failing_gate_refuses_before_any_change test_passing_gate_proceeds_past_the_gate \
-  test_no_gate_config_proceeds_as_before test_unusable_gate_config_refuses \
-  test_crlf_gate_config_runs_the_gate
+fm_test_run test_failing_gate_refuses_before_any_change test_passing_gate_proceeds_past_the_gate
