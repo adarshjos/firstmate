@@ -4,10 +4,11 @@
 # Usage:
 #   fm-review-flow.sh [--wait <secs>] [--test-cmd <command>] <task-id> <base-branch>
 #
-# Run it from the root of the task's worktree with a clean tree. It runs the
-# stages below in order and writes one record per stage to
+# Run it from the root of the task's worktree; the review scripts need a clean
+# tree. It runs the stages below in order and writes one record per stage to
 # data/<task-id>/review-flow/<stage>.json, so a rerun resumes where the last run
-# stopped and repeats nothing that is finished. A record holds stage, status,
+# stopped and repeats nothing finished on the same head. The landing gate reads
+# these records, so a record is the contract. A record holds stage, status,
 # detail, head, at (epoch seconds), plus stage-specific keys.
 # Status is pass, fail, waiting, skipped, or skipped-gateway-down.
 #
@@ -23,34 +24,44 @@
 #              trailing / is a directory prefix, anything else a glob) and its
 #              value lists the test files for a matching changed path, an empty
 #              list meaning none. Each mapped file runs as `bash <file>` from the
-#              worktree root; output goes to review-flow/tests.log. No mapped
-#              file skips the stage. The stage also resolves the declared test
-#              command (--test-cmd, else test_command= in state/<id>.meta, else
-#              the brief's `Land gate test command: <command>` line) and fails
-#              when there is none, so a missing command surfaces early. A pass
-#              holds until the head changes.
+#              worktree root; output goes to review-flow/tests.log. A file that
+#              sets file times (touch -t/-d/-r, utime, fm_touch_epoch), or whose
+#              sourced helper does, never runs: the home forbids backdating
+#              files. The record's skipped_files key and the ready line name
+#              it. No runnable mapped file skips the stage. The stage also
+#              resolves the declared test command (--test-cmd, else
+#              fm_test_command in bin/fm-land-gate-lib.sh) and fails when there
+#              is none, so a missing command surfaces early. A pass holds until
+#              the head changes.
 #   pr-agent   Round 1 runs the review script (data/pr-agent/review.sh <id> <base>
 #              both). When a finding names a path under a safety path (bin/ is
 #              always one, review.safety_paths adds more), the script prints
 #              those findings and waits for the worker to commit a fix. Then it
 #              runs the next round. At most review.pr_agent_max_rounds rounds run
 #              (default 2), and a finding still open at the cap is left for the
-#              worker to answer in pr-agent-responses.md. A finding is a path
-#              named in the review's security-concerns or recommended-focus-areas
-#              section or in an improve `### <path>` heading. The record keeps
-#              rounds (finished rounds) and, while waiting, reviewed_head.
+#              worker to answer in pr-agent-responses.md, one `skip <path>:
+#              <reason>` line per path (the record's open_paths key lists them).
+#              A finding is a path named in the review's security-concerns or
+#              recommended-focus-areas section or in an improve `### <path>`
+#              heading. The record keeps rounds (finished rounds) and, while
+#              waiting, reviewed_head. A pass or gateway skip recorded on an
+#              older head runs the next round on the new head until the cap.
 #   pi-review  Runs data/pr-agent/review-pi.sh <id> <base> only when the diff
 #              from the base touches review.high_risk_paths (default: the safety
-#              paths). Otherwise the stage is skipped. A head change reruns it.
+#              paths). Otherwise the stage is skipped. It then waits until
+#              data/pr-agent/check-pi-review.sh <id> exits 0, that is, until the
+#              worker has answered each finding in pi-review.md. A head change
+#              reruns the review.
 #   full-tests Runs the declared test command once, after the reviews and before
 #              the final record. Output goes to review-flow/full-tests.log. A pass
 #              holds until the head changes.
 #   final      Writes final.json with ready_line, the text the ready `done:` line
 #              needs ("simplifier: ...; PR-Agent: <n> rounds ...").
 #
-# A review script that fails with gateway or connection text records
-# skipped-gateway-down for that stage and the flow continues. Any other failure
-# records fail and stops.
+# A review script whose output classifies as a model-API fault (server,
+# transport or rate_limit in bin/fm-worker-error-lib.sh) or names llm-token
+# records skipped-gateway-down for that stage and the flow continues. Any other
+# failure records fail and stops.
 #
 # Policy: `fm-pipeline-policy.sh query review` over config/crew-dispatch.json.
 # No policy file, or one without a review section, gives the defaults. A file
@@ -63,7 +74,8 @@
 #
 # Environment: FM_HOME, FM_DATA_OVERRIDE, FM_STATE_OVERRIDE, FM_CONFIG_OVERRIDE
 # resolve the home like the other bin/ scripts. With FM_TEST_SEAM=1,
-# FM_REVIEW_SH and FM_REVIEW_PI_SH replace the two review scripts.
+# FM_REVIEW_SH, FM_REVIEW_PI_SH and FM_REVIEW_PI_CHECK_SH replace the review
+# scripts and the Pi answer check.
 #
 # Exit: 0 every stage finished; 1 a stage failed; 2 usage error or invalid
 # policy; 3 waiting for the worker.
@@ -78,12 +90,18 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 POLICY_BIN="$SCRIPT_DIR/fm-pipeline-policy.sh"
-REVIEW_SH="$FM_HOME/data/pr-agent/review.sh"
-PI_SH="$FM_HOME/data/pr-agent/review-pi.sh"
+REVIEW_SH="$DATA/pr-agent/review.sh"
+PI_SH="$DATA/pr-agent/review-pi.sh"
+PI_CHECK_SH="$DATA/pr-agent/check-pi-review.sh"
 if [ "${FM_TEST_SEAM:-}" = 1 ]; then
   [ -z "${FM_REVIEW_SH:-}" ] || REVIEW_SH=$FM_REVIEW_SH
   [ -z "${FM_REVIEW_PI_SH:-}" ] || PI_SH=$FM_REVIEW_PI_SH
+  [ -z "${FM_REVIEW_PI_CHECK_SH:-}" ] || PI_CHECK_SH=$FM_REVIEW_PI_CHECK_SH
 fi
+# shellcheck source=bin/fm-worker-error-lib.sh
+. "$SCRIPT_DIR/fm-worker-error-lib.sh"
+# shellcheck source=bin/fm-land-gate-lib.sh
+. "$SCRIPT_DIR/fm-land-gate-lib.sh"
 POLL="${FM_REVIEW_POLL_SECS:-5}"
 
 usage() {
@@ -97,6 +115,8 @@ die_usage() {
 }
 
 say() { printf 'fm-review-flow: %s\n' "$*"; }
+
+die() { printf 'fm-review-flow: %s\n' "$1" >&2; exit 2; }
 
 WAIT=0
 TEST_CMD=''
@@ -129,17 +149,16 @@ done
 [ -n "$ID" ] && [ -n "$BASE" ] || die_usage "need a task id and a base branch"
 case "$ID" in *[!A-Za-z0-9._-]*) die_usage "invalid task id $ID" ;; esac
 case "$POLL" in ''|*[!0-9]*|0) POLL=5 ;; esac
-command -v jq > /dev/null 2>&1 || { say "jq is required"; exit 2; }
+command -v jq > /dev/null 2>&1 || die "jq is required"
 
-ROOT=$(git rev-parse --show-toplevel 2> /dev/null) || { say "run this inside the task worktree"; exit 2; }
+ROOT=$(git rev-parse --show-toplevel 2> /dev/null) || die "run this inside the task worktree"
 cd "$ROOT" || exit 2
 if git rev-parse --verify --quiet "refs/heads/$BASE" > /dev/null; then
   BASE_REF="refs/heads/$BASE"
 elif git rev-parse --verify --quiet "refs/remotes/origin/$BASE" > /dev/null; then
   BASE_REF="refs/remotes/origin/$BASE"
 else
-  say "neither local branch '$BASE' nor origin/$BASE exists"
-  exit 2
+  die "neither local branch '$BASE' nor origin/$BASE exists"
 fi
 
 TASK_DATA="$DATA/$ID"
@@ -184,10 +203,6 @@ rec_get() {  # <stage> <key>
   jq -r --arg k "$2" '.[$k] // empty' "$FLOW_DIR/$1.json" 2> /dev/null
 }
 
-meta_value() {  # <key>
-  grep "^$1=" "$STATE/$ID.meta" 2> /dev/null | tail -1 | cut -d= -f2-
-}
-
 # wait_until <secs> <command...>: true as soon as the command succeeds, polling.
 wait_until() {
   local limit=$1 waited=0
@@ -201,7 +216,8 @@ wait_until() {
 }
 
 gateway_down() {  # <text>
-  printf '%s' "$1" | grep -Eiq 'gateway (timeout|time-out|error|unavailable|down|connection)|bad gateway|connection (refused|reset|timed out)|apiconnection|econn(refused|reset)|could not resolve host|llm-token|service unavailable|(^|[^0-9A-Za-z])50[234]([^0-9A-Za-z]|$)|rate limit'
+  case $(fm_worker_error_class_text review "$1") in server|transport|rate_limit) return 0 ;; esac
+  printf '%s' "$1" | grep -Fiq 'llm-token'
 }
 
 # --- policy ------------------------------------------------------------------
@@ -293,7 +309,7 @@ stage_simplify() {
     write_record simplify waiting "waiting for $MARKER"
     cat <<EOF
 Simplifier step for the worker:
-  1. Run the code-simplifier:code-simplifier agent on the diff ${BASE}...HEAD of this worktree.
+  1. Simplify the diff ${BASE}...HEAD of this worktree: remove duplication, dead code and comments that restate the code. A Claude worker can use the code-simplifier:code-simplifier agent; any other worker does it by hand. Reading the diff without changing it does not count.
   2. Commit the changes you accept.
   3. Write one line with the result (for example "no changes" or "committed <sha>") to:
      $MARKER
@@ -307,11 +323,7 @@ EOF
 }
 
 resolve_test_cmd() {
-  TEST_CMD_RESOLVED=$TEST_CMD
-  [ -n "$TEST_CMD_RESOLVED" ] || TEST_CMD_RESOLVED=$(meta_value test_command)
-  if [ -z "$TEST_CMD_RESOLVED" ] && [ -f "$TASK_DATA/brief.md" ]; then
-    TEST_CMD_RESOLVED=$(sed -n 's/^Land gate test command: //p' "$TASK_DATA/brief.md" | head -n 1)
-  fi
+  TEST_CMD_RESOLVED=${TEST_CMD:-$(fm_test_command "$STATE/$ID.meta" "$TASK_DATA/brief.md" "$ROOT")}
   [ -n "$TEST_CMD_RESOLVED" ]
 }
 
@@ -344,21 +356,33 @@ $(changed_paths)
 EOF
 }
 
+# sets_file_times <test file>: true when the file, or a helper it sources besides
+# lib.sh (which only defines fm_touch_epoch), backdates files.
+sets_file_times() {
+  local f
+  for f in "$1" $(sed -nE 's#^[[:space:]]*(\.|source)[[:space:]].*/([A-Za-z0-9_.-]*\.sh).*#tests/\2#p' "$1" | grep -v '/lib\.sh$'); do
+    [ -f "$f" ] && grep -Eq 'touch +-[tdr]|utime|fm_touch_epoch|SetFile' "$f" && return 0
+  done
+  return 1
+}
+
 stage_tests() {
-  local list='' f failed='' ran=0 log
+  local list='' skipped='' f failed='' ran=0 log extra='{}'
   if [ "$(rec_get tests status)" = pass ] && [ "$(rec_get tests head)" = "$(head_sha)" ]; then
     say "tests already passed on this head"
     return 0
   fi
   if ! resolve_test_cmd; then
-    write_record tests fail "no test command: pass --test-cmd, set test_command= in state/$ID.meta, or add a 'Land gate test command: <command>' line to the brief"
+    write_record tests fail "no test command: pass --test-cmd '<command>' (firstmate records one at spawn when the project has a make test target)"
     exit 1
   fi
   for f in $(mapped_tests | awk '!seen[$0]++'); do
-    [ -f "$f" ] && list="$list $f"
+    [ -f "$f" ] || continue
+    if sets_file_times "$f"; then skipped="$skipped $f"; else list="$list $f"; fi
   done
+  [ -z "$skipped" ] || extra=$(jq -n --arg s "${skipped# }" '{skipped_files: $s}')
   if [ -z "$list" ]; then
-    write_record tests skipped "no test file maps to the changed paths; the full run comes last"
+    write_record tests skipped "no runnable test file maps to the changed paths${skipped:+; not run, they set file times:$skipped}; the full run comes last" "$extra"
     return 0
   fi
   log="$FLOW_DIR/tests.log"
@@ -370,10 +394,10 @@ stage_tests() {
   done
   if [ -n "$failed" ]; then
     tail -n 15 "$log"
-    write_record tests fail "failed:$failed; full output in $log"
+    write_record tests fail "failed:$failed; full output in $log" "$extra"
     exit 1
   fi
-  write_record tests pass "ran $ran mapped test files:$list"
+  write_record tests pass "ran $ran mapped test files:$list${skipped:+; not run, they set file times:$skipped}" "$extra"
 }
 
 stage_full_tests() {
@@ -437,21 +461,25 @@ pr_agent_round() {  # sets RUN_RC; moves old outputs aside so a silent failure s
 head_is_not() { [ "$(head_sha)" != "$1" ]; }
 
 stage_pr_agent() {
-  local st rounds=0 reviewed hits count
+  local st rounds reviewed hits count
   st=$(rec_get pr-agent status)
+  rounds=$(rec_get pr-agent rounds)
+  case "$rounds" in ''|*[!0-9]*) rounds=0 ;; esac
   case "$st" in
-    pass|skipped-gateway-down) say "pr-agent already finished ($st)"; return 0 ;;
+    pass|skipped-gateway-down)
+      if [ "$(rec_get pr-agent head)" = "$(head_sha)" ] || [ "$rounds" -ge "$MAX_ROUNDS" ]; then
+        say "pr-agent already finished ($st)"
+        return 0
+      fi
+      ;;
     waiting)
-      rounds=$(rec_get pr-agent rounds)
       reviewed=$(rec_get pr-agent reviewed_head)
       if [ "$(head_sha)" = "$reviewed" ] && ! wait_until "$WAIT" head_is_not "$reviewed"; then
         say "pr-agent round $rounds found safety-path findings; commit a fix, then run: $RERUN"
         exit 3
       fi
       ;;
-    fail) rounds=$(rec_get pr-agent rounds) ;;
   esac
-  case "$rounds" in ''|*[!0-9]*) rounds=0 ;; esac
   while :; do
     pr_agent_round
     if [ "$RUN_RC" -ne 0 ]; then
@@ -467,12 +495,13 @@ stage_pr_agent() {
     count=$(printf '%s\n' "$hits" | wc -l | tr -d ' ')
     if [ "$rounds" -ge "$MAX_ROUNDS" ]; then
       printf 'Findings still open under a safety path:\n%s\n' "$(bullet_list "$hits")"
-      write_record pr-agent pass "round cap reached (pr_agent_max_rounds=$MAX_ROUNDS) with $count safety-path findings open; fix or answer them in $TASK_DATA/pr-agent-responses.md" \
-        "$(jq -n --argjson r "$rounds" --argjson c "$count" '{rounds: $r, safety_findings: $c}')"
+      printf 'Answer each with one line "skip <path>: <reason>" in %s/pr-agent-responses.md; a fix counts as "skip <path>: fixed in <sha>".\n' "$TASK_DATA"
+      write_record pr-agent pass "round cap reached (pr_agent_max_rounds=$MAX_ROUNDS) with $count safety-path findings open" \
+        "$(printf '%s\n' "$hits" | jq -Rn --argjson r "$rounds" '[inputs] as $p | {rounds: $r, safety_findings: ($p | length), open_paths: $p}')"
       return 0
     fi
     reviewed=$(head_sha)
-    printf 'PR-Agent round %s found findings under a safety path:\n%s\n' "$rounds" "$(bullet_list "$hits")"
+    printf 'PR-Agent round %s found findings under a safety path (%s):\n%s\n' "$rounds" "$(printf '%s' "$SAFETY_PATHS" | tr '\n' ' ')" "$(bullet_list "$hits")"
     printf 'Findings text (full files: %s/pr-agent-review.md and pr-agent-improve.md):\n' "$TASK_DATA"
     review_finding_text | head -n 40
     write_record pr-agent waiting "round $rounds has $count safety-path findings; waiting for a fix commit" \
@@ -482,6 +511,13 @@ stage_pr_agent() {
       exit 3
     fi
   done
+}
+
+# pi_answered: true when the worker has answered every finding in pi-review.md.
+pi_answered() {
+  RUN_RC=0
+  RUN_OUT=$(bash "$PI_CHECK_SH" "$ID" 2>&1) || RUN_RC=$?
+  [ "$RUN_RC" -eq 0 ]
 }
 
 stage_pi_review() {
@@ -505,16 +541,24 @@ EOF
     write_record pi-review skipped "the diff touches no high-risk path"
     return 0
   fi
-  run_review_script "$PI_SH" "$ID" "$BASE"
-  if [ "$RUN_RC" -ne 0 ]; then
-    record_review_failure pi-review
-    return 0
+  if [ "$st" != waiting ] || [ "$(rec_get pi-review head)" != "$(head_sha)" ]; then
+    run_review_script "$PI_SH" "$ID" "$BASE"
+    if [ "$RUN_RC" -ne 0 ]; then
+      record_review_failure pi-review
+      return 0
+    fi
   fi
-  write_record pi-review pass "review written to $TASK_DATA/pi-review.md; answer each finding under ## Responses and run data/pr-agent/check-pi-review.sh $ID"
+  if ! wait_until "$WAIT" pi_answered; then
+    printf '%s\n' "$RUN_OUT"
+    write_record pi-review waiting "waiting for a response to each finding in $TASK_DATA/pi-review.md"
+    printf 'Answer each finding under ## Responses ("N: fixed in <sha>" or "N: skipped because <reason>"). A fix commit needs a new review, so run the same command again:\n  %s\n' "$RERUN"
+    exit 3
+  fi
+  write_record pi-review pass "every finding in $TASK_DATA/pi-review.md has a response"
 }
 
 stage_final() {
-  local rounds pr_status pi_status pr_part pi_part line
+  local rounds pr_status pi_status pr_part pi_part open untested line
   rounds=$(rec_get pr-agent rounds)
   case "$rounds" in ''|*[!0-9]*) rounds=0 ;; esac
   pr_status=$(rec_get pr-agent status)
@@ -522,9 +566,12 @@ stage_final() {
   pr_part="PR-Agent: $rounds round"
   [ "$rounds" -eq 1 ] || pr_part="${pr_part}s"
   [ "$pr_status" = pass ] || pr_part="$pr_part ($pr_status)"
+  open=$(rec_get pr-agent safety_findings)
+  case "$open" in ''|0|*[!0-9]*) ;; *) pr_part="$pr_part, $open safety findings open" ;; esac
   pi_part="Pi review: $pi_status"
   [ "$pi_status" != pass ] || pi_part="Pi review: done"
-  line="simplifier: $(rec_get simplify detail); tests: targeted $(rec_get tests status), full $(rec_get full-tests status); $pr_part; $pi_part"
+  untested=$(rec_get tests skipped_files)
+  line="simplifier: $(rec_get simplify detail); tests: targeted $(rec_get tests status), full $(rec_get full-tests status)${untested:+ (not run, they set file times: $untested)}; $pr_part; $pi_part"
   write_record final pass "every stage finished" \
     "$(jq -n --arg l "$line" --argjson r "$rounds" '{ready_line: $l, rounds: $r}')"
   printf 'Put this in your ready done line:\n  %s\n' "$line"

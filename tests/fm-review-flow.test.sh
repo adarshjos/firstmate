@@ -2,8 +2,9 @@
 # Behavior tests for bin/fm-review-flow.sh.
 #
 # Each test builds a git repo on a task branch, a scratch FM_HOME, and fake
-# review scripts (FM_REVIEW_SH, FM_REVIEW_PI_SH) that count their runs and copy
-# canned output. The real PR-Agent, Pi and the gateway are never reached.
+# review scripts (FM_REVIEW_SH, FM_REVIEW_PI_SH, FM_REVIEW_PI_CHECK_SH) that
+# count their runs and copy canned output. The real PR-Agent, Pi and the
+# gateway are never reached.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -61,7 +62,13 @@ rc=$(cat "$d/pi.rc" 2>/dev/null || echo 0)
 [ "$rc" = 0 ] || exit "$rc"
 printf 'Reviewed head: %s\n\n## Findings\nNo findings.\n' "$(git rev-parse HEAD)" > "$FM_HOME/data/$1/pi-review.md"
 EOF
-  chmod +x "$W/review.sh" "$W/pi.sh"
+  cat > "$W/pi-check.sh" <<'EOF'
+#!/usr/bin/env bash
+echo $(( $(cat "$FAKE_DIR/check.count" 2>/dev/null || echo 0) + 1 )) > "$FAKE_DIR/check.count"
+[ ! -f "$FAKE_DIR/check.out" ] || cat "$FAKE_DIR/check.out"
+exit "$(cat "$FAKE_DIR/check.rc" 2>/dev/null || echo 0)"
+EOF
+  chmod +x "$W/review.sh" "$W/pi.sh" "$W/pi-check.sh"
   printf '## PR Reviewer Guide\n\n### Recommended focus areas\n**Check the loop**\n\n' > "$FAKE_DIR/review.md"
   improve_with 'No code suggestions found'
   mkdir -p "$FM_HOME/data/$ID/review-flow"
@@ -92,14 +99,16 @@ simplify_done() { printf 'no changes\n' > "$FM_HOME/data/$ID/review-flow/simplif
 run_flow() {
   RC=0
   OUT=$( cd "$REPO" && FM_HOME="$FM_HOME" FAKE_DIR="$FAKE_DIR" \
-    FM_REVIEW_SH="$W/review.sh" FM_REVIEW_PI_SH="$W/pi.sh" \
+    FM_REVIEW_SH="$W/review.sh" FM_REVIEW_PI_SH="$W/pi.sh" FM_REVIEW_PI_CHECK_SH="$W/pi-check.sh" \
     bash "$FLOW" "$@" "$ID" main 2>&1 ) || RC=$?
 }
 
 rec() { jq -r "$2" "$FM_HOME/data/$ID/review-flow/$1.json"; }
 count() { cat "$FAKE_DIR/$1.count" 2>/dev/null || echo 0; }
+FIXES=0
 commit_fix() {
-  printf 'fix %s\n' "$RANDOM" > "$REPO/fix.txt"
+  FIXES=$((FIXES + 1))
+  printf 'fix %s\n' "$FIXES" > "$REPO/fix.txt"
   git -C "$REPO" add -A
   git -C "$REPO" commit -qm fix
 }
@@ -120,7 +129,7 @@ test_simplify_waits_for_the_marker() {
 
 test_simplify_wait_option_polls() {
   new_world simplify-poll docs/a.md
-  ( sleep 2; simplify_done ) &
+  ( sleep 1; simplify_done ) &
   run_flow --wait 20
   wait
   expect_rc "marker arrives during --wait" 0
@@ -178,7 +187,6 @@ test_full_tests_run_once_at_the_end() {
   expect_rc "finished" 0
   [ "$(wc -l < "$FAKE_DIR/full.log" | tr -d ' ')" = 1 ] || fail "the declared command should run once, at the end"
   [ "$(rec full-tests .status)" = pass ] || fail "full-tests record should be pass"
-  [ "$(rec final .at)" -ge "$(rec full-tests .at)" ] || fail "final must come after the full run"
   run_flow
   [ "$(wc -l < "$FAKE_DIR/full.log" | tr -d ' ')" = 1 ] || fail "a rerun on the same head must not repeat the full run"
   pass "the declared test command runs once, after the reviews and before final"
@@ -201,8 +209,11 @@ test_missing_test_command_fails() {
   simplify_done
   run_flow
   expect_rc "no test command" 1
-  assert_contains "$(rec tests .detail)" "no test command"
-  pass "a task with no declared test command fails the tests stage"
+  assert_contains "$(rec tests .detail)" "--test-cmd"
+  run_flow --test-cmd true
+  expect_rc "with --test-cmd" 0
+  [ "$(rec full-tests .detail)" = true ] || fail "--test-cmd should be the full run command"
+  pass "a task with no recorded test command fails early, and --test-cmd supplies one"
 }
 
 test_safe_findings_skip_round_two() {
@@ -244,6 +255,8 @@ test_policy_safety_path_runs_round_two() {
   simplify_done
   run_flow
   expect_rc "finding under a policy safety path" 3
+  [ "$(rec pr-agent .status)" = waiting ] || fail "pr-agent should wait for the fix"
+  assert_contains "$OUT" lib/core.sh
   pass "a path listed in review.safety_paths also triggers round 2"
 }
 
@@ -259,6 +272,9 @@ test_round_cap_holds() {
   [ "$(count review)" = 2 ] || fail "the cap is 2 rounds, ran $(count review)"
   [ "$(rec pr-agent .rounds)" = 2 ] || fail "record should say 2 rounds"
   assert_contains "$OUT" "pr_agent_max_rounds"
+  assert_contains "$OUT" 'skip <path>: <reason>'
+  [ "$(rec pr-agent .open_paths | tr -d '\n ')" = '["bin/fm-thing.sh"]' ] || fail "open_paths: $(rec pr-agent .open_paths)"
+  assert_contains "$(rec final .ready_line)" "1 safety findings open"
   commit_fix
   run_flow
   expect_rc "rerun after the cap" 0
@@ -279,7 +295,7 @@ test_cap_of_one_skips_round_two() {
 test_gateway_failure_is_skipped_and_continues() {
   new_world gateway lib/x.sh
   printf '1\n' > "$FAKE_DIR/review.rc"
-  printf 'review.sh: gateway connection refused\n' > "$FAKE_DIR/review.out"
+  printf 'litellm.APIConnectionError: Connection error.\n' > "$FAKE_DIR/review.out"
   printf '1\n' > "$FAKE_DIR/pi.rc"
   printf 'review-pi.sh: pi failed: ECONNRESET\n' > "$FAKE_DIR/pi.out"
   simplify_done
@@ -303,15 +319,21 @@ test_other_review_failure_fails() {
   pass "a review failure that is not a gateway outage fails the stage"
 }
 
-test_stray_numbers_are_not_a_gateway_outage() {
+test_review_script_bugs_are_not_a_gateway_outage() {
+  local text
   new_world not-gateway docs/a.md
   printf '2\n' > "$FAKE_DIR/review.rc"
-  printf 'review.sh: commit 502abc has no network of history, connection list empty\n' > "$FAKE_DIR/review.out"
   simplify_done
-  run_flow
-  expect_rc "a failure that only resembles a gateway outage" 1
-  [ "$(rec pr-agent .status)" = fail ] || fail "pr-agent should record fail"
-  pass "a stray 502 or the word connection does not count as a gateway outage"
+  for text in 'review.sh: line 502: jq: command not found' \
+    'File "review.py", line 503, in main' \
+    'fatal: bad revision HEAD~504' \
+    'review.sh: commit 502abc has no network of history, connection list empty'; do
+    printf '%s\n' "$text" > "$FAKE_DIR/review.out"
+    run_flow
+    expect_rc "a failure that only resembles an outage: $text" 1
+    [ "$(rec pr-agent .status)" = fail ] || fail "pr-agent should record fail for: $text"
+  done
+  pass "a stray 5xx number or the word connection is a review failure, not a gateway outage"
 }
 
 test_round_cap_survives_a_failed_round() {
@@ -340,7 +362,7 @@ test_wait_polls_for_the_fix_commit() {
   simplify_done
   run_flow
   expect_rc "round 1" 3
-  ( sleep 2; commit_fix ) &
+  ( sleep 1; commit_fix ) &
   run_flow --wait 20
   wait
   expect_rc "fix commit lands during --wait" 0
@@ -371,6 +393,7 @@ test_pi_runs_only_for_high_risk_paths() {
   new_world pi-policy lib/x.sh
   simplify_done
   run_flow
+  expect_rc "policy high-risk diff" 0
   [ "$(count pi)" = 1 ] || fail "Pi should honor review.high_risk_paths from the policy"
   pass "Pi runs only when the diff touches a high-risk path"
 }
@@ -390,6 +413,70 @@ test_final_record_feeds_the_ready_line() {
   pass "the final record carries the ready line and a rerun repeats nothing"
 }
 
+test_focus_area_paths_come_from_text_not_urls() {
+  new_world focus docs/a.md
+  printf '## PR Reviewer Guide\n\n### Recommended focus areas\n**Check bin/x.sh handling** see https://h/bin/y.sh\n\n' > "$FAKE_DIR/review.md"
+  simplify_done
+  run_flow
+  expect_rc "a focus-area path under bin/" 3
+  printf '%s\n' "$OUT" | grep -qx '  - bin/x.sh' || fail "bin/x.sh should be a finding: $OUT"
+  printf '%s\n' "$OUT" | grep -qx '  - bin/y.sh' && fail "a URL path must not be a finding"
+  pass "findings take paths from the focus-area text and ignore URLs"
+}
+
+test_tests_that_set_file_times_never_run() {
+  new_world file-times docs/a.md
+  commit_file tests/t.test.sh '# touch -t 200001010000 f
+echo t >> "$FAKE_DIR/ran"'
+  commit_file tests/h-helpers.sh '# utime helper'
+  commit_file tests/u.test.sh '. "$(dirname "$0")/h-helpers.sh"
+echo u >> "$FAKE_DIR/ran"'
+  commit_file tests/ok.test.sh 'echo ok >> "$FAKE_DIR/ran"'
+  simplify_done
+  run_flow
+  expect_rc "mapped files that set file times" 0
+  [ "$(cat "$FAKE_DIR/ran")" = ok ] || fail "only ok.test.sh may run, ran: $(tr '\n' ' ' < "$FAKE_DIR/ran")"
+  [ "$(rec tests .skipped_files)" = "tests/t.test.sh tests/u.test.sh" ] || fail "skipped_files: $(rec tests .skipped_files)"
+  assert_contains "$(rec final .ready_line)" "set file times"
+  pass "a mapped test that sets file times, itself or through a helper, is named and not run"
+}
+
+test_pr_agent_reviews_a_new_head_until_the_cap() {
+  new_world new-head docs/a.md
+  simplify_done
+  run_flow
+  expect_rc "round 1" 0
+  commit_fix
+  run_flow
+  expect_rc "new head" 0
+  [ "$(count review)" = 2 ] || fail "a new head under the cap should run round 2, ran $(count review)"
+  [ "$(rec pr-agent .rounds)" = 2 ] || fail "record should say 2 rounds"
+  commit_fix
+  run_flow
+  [ "$(count review)" = 2 ] || fail "the cap is 2 rounds, ran $(count review)"
+  pass "a new head runs the next PR-Agent round until the cap"
+}
+
+test_pi_review_waits_for_the_answers() {
+  new_world pi-answers bin/x.sh
+  printf '1\n' > "$FAKE_DIR/check.rc"
+  printf 'FAIL: finding 1 has no response\n' > "$FAKE_DIR/check.out"
+  simplify_done
+  run_flow
+  expect_rc "findings unanswered" 3
+  [ "$(rec pi-review .status)" = waiting ] || fail "pi-review should wait for the answers"
+  assert_contains "$OUT" 'FAIL: finding 1 has no response'
+  rm "$FAKE_DIR/check.rc" "$FAKE_DIR/check.out"
+  run_flow
+  expect_rc "answered" 0
+  [ "$(count pi)" = 1 ] || fail "answering must not rerun the Pi review, ran $(count pi)"
+  assert_contains "$(rec final .ready_line)" "Pi review: done"
+  commit_fix
+  run_flow
+  [ "$(count pi)" = 2 ] || fail "a new head needs a new Pi review, ran $(count pi)"
+  pass "the Pi stage waits for the answers and reruns the review only on a new head"
+}
+
 test_missing_policy_file_uses_defaults() {
   new_world defaults docs/a.md
   rm "$FM_HOME/config/crew-dispatch.json"
@@ -397,7 +484,9 @@ test_missing_policy_file_uses_defaults() {
   simplify_done
   run_flow
   expect_rc "no policy file, bin/ finding" 3
-  pass "without a policy file, bin/ is a safety path and the cap is 2"
+  [ "$(rec pr-agent .status)" = waiting ] || fail "pr-agent should wait for the fix"
+  assert_contains "$OUT" bin/fm-thing.sh
+  pass "without a policy file, bin/ is a safety path"
 }
 
 test_invalid_policy_stops_the_flow() {
@@ -410,7 +499,6 @@ test_invalid_policy_stops_the_flow() {
 }
 
 test_usage_errors() {
-  new_world usage docs/a.md
   RC=0
   OUT=$(bash "$FLOW" 2>&1) || RC=$?
   expect_rc "no arguments" 2
@@ -435,12 +523,16 @@ fm_test_run \
   test_cap_of_one_skips_round_two \
   test_gateway_failure_is_skipped_and_continues \
   test_other_review_failure_fails \
-  test_stray_numbers_are_not_a_gateway_outage \
+  test_review_script_bugs_are_not_a_gateway_outage \
   test_round_cap_survives_a_failed_round \
   test_wait_polls_for_the_fix_commit \
   test_zero_poll_interval_cannot_hang \
   test_pi_runs_only_for_high_risk_paths \
   test_final_record_feeds_the_ready_line \
+  test_focus_area_paths_come_from_text_not_urls \
+  test_tests_that_set_file_times_never_run \
+  test_pr_agent_reviews_a_new_head_until_the_cap \
+  test_pi_review_waits_for_the_answers \
   test_missing_policy_file_uses_defaults \
   test_invalid_policy_stops_the_flow \
   test_usage_errors

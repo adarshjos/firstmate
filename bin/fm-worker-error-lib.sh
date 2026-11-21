@@ -5,6 +5,8 @@
 #
 #   fm_worker_error_class <harness> <pane-tail-file>
 #       prints one of: transport server auth rate_limit permission_wait none
+#   fm_worker_error_class_text <harness> <text>
+#       the same classification for text in a variable instead of a file
 #   fm_worker_error_line <harness> <pane-tail-file>
 #       prints the one-line detail for the class (a permission prompt adds its
 #       tool and command lines); empty for none
@@ -80,6 +82,10 @@ fm_worker_error_class() {  # <harness> <file>
   printf 'none\n'
 }
 
+fm_worker_error_class_text() {  # <harness> <text>
+  fm_worker_error_class "$1" <(printf '%s\n' "$2")
+}
+
 _fm_we_clean() {  # stdin line -> one line, no control bytes, no leading glyphs, capped
   LC_ALL=C tr -d '\000-\010\013-\037\177' \
     | sed -e 's/^[^A-Za-z0-9]*//' -e 's/[[:space:]][[:space:]]*/ /g' | cut -c1-200
@@ -107,8 +113,8 @@ fm_worker_error_line() {  # <harness> <file>
   printf '%s\n' "$hit" | _fm_we_clean
 }
 
-_fm_we_fold() {  # stdin lines -> digits folded, glyphs trimmed
-  sed -e 's/^[^A-Za-z0-9]*//' -e 's/[0-9][0-9]*/#/g' -e 's/[[:space:]][[:space:]]*/ /g' | cut -c1-200
+_fm_we_fold() {  # stdin lines -> like _fm_we_clean, digit runs folded to '#'
+  _fm_we_clean | sed 's/[0-9][0-9]*/#/g'
 }
 
 _fm_we_fault_lines() {  # <harness> <file> -> signatures, one per matching line
