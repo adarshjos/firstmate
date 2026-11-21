@@ -348,6 +348,13 @@ test_wait_polls_for_the_fix_commit() {
   pass "--wait polls for the fix commit on a waiting rerun"
 }
 
+test_zero_poll_interval_cannot_hang() {
+  new_world zero-poll docs/a.md
+  FM_REVIEW_POLL_SECS=0 run_flow --wait 1
+  expect_rc "zero poll interval with no marker" 3
+  pass "a zero poll interval still ends the wait"
+}
+
 test_pi_runs_only_for_high_risk_paths() {
   new_world pi-low docs/a.md
   simplify_done
@@ -431,6 +438,7 @@ fm_test_run \
   test_stray_numbers_are_not_a_gateway_outage \
   test_round_cap_survives_a_failed_round \
   test_wait_polls_for_the_fix_commit \
+  test_zero_poll_interval_cannot_hang \
   test_pi_runs_only_for_high_risk_paths \
   test_final_record_feeds_the_ready_line \
   test_missing_policy_file_uses_defaults \

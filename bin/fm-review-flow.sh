@@ -128,7 +128,7 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$ID" ] && [ -n "$BASE" ] || die_usage "need a task id and a base branch"
 case "$ID" in *[!A-Za-z0-9._-]*) die_usage "invalid task id $ID" ;; esac
-case "$POLL" in ''|*[!0-9]*) POLL=5 ;; esac
+case "$POLL" in ''|*[!0-9]*|0) POLL=5 ;; esac
 command -v jq > /dev/null 2>&1 || { say "jq is required"; exit 2; }
 
 ROOT=$(git rev-parse --show-toplevel 2> /dev/null) || { say "run this inside the task worktree"; exit 2; }
@@ -201,7 +201,7 @@ wait_until() {
 }
 
 gateway_down() {  # <text>
-  printf '%s' "$1" | grep -Eiq 'gateway|connection (refused|reset|timed out)|econn|timed out|could not resolve|unreachable|llm-token|service unavailable|(^|[^0-9A-Za-z])50[234]([^0-9A-Za-z]|$)|rate limit'
+  printf '%s' "$1" | grep -Eiq 'gateway (timeout|time-out|error|unavailable|down|connection)|bad gateway|connection (refused|reset|timed out)|apiconnection|econn(refused|reset)|could not resolve host|llm-token|service unavailable|(^|[^0-9A-Za-z])50[234]([^0-9A-Za-z]|$)|rate limit'
 }
 
 # --- policy ------------------------------------------------------------------
