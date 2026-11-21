@@ -58,9 +58,10 @@ Auto-detected hc spawns carry the same `herdr.space`/`herdr.tab` labels an expli
 The app is local GUI presentation only; detection reads the terminal's core-side label without requiring a live app window, so a surviving labeled terminal can still select hc after the GUI closes.
 Nothing here changes the remote `herdr` path.
 
-Two limits apply to auto-detection specifically:
+These limits apply to auto-detection specifically:
 
-- A `--secondmate` spawn under an auto-detected hc fails the existing refusal rather than silently choosing another backend; set `config/backend` explicitly for a home that spawns secondmates.
+- An hc home launches secondmates on hc, and `config/backend` pins that choice for a home that spawns them.
+  Liveness respawns a secondmate on the backend recorded in its meta.
 - Away-mode supervisor discovery and hc refusal are owned by [Away-mode supervisor backend](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target).
 
 ## Task shape and metadata
@@ -125,7 +126,8 @@ An input, capture, or close that carries the task label refuses a terminal whose
 - hc reports one foreground process per terminal.
   When that process is a launcher, the adapter also reads the rest of its process group from `ps`, which works only for terminals on the local machine.
 - Right after a terminal starts, `hc get` can report no foreground process yet, and agent state reads `unreadable` until the shell is up.
-- `--secondmate` spawns are refused, and so is relaunching a secondmate.
+- A secondmate on hc has no `fm-control.sh exit` or `relaunch` yet, and no away daemon runs inside an hc terminal.
+  A spawn that fails after the terminal exists leaves that terminal for a manual kill.
 - `bin/fm-control.sh relaunch` works on hc for a crewmate or scout whose terminal holds an idle shell, such as after a Herdr core restart: the terminal is adopted and the recorded worktree is reused untouched.
   Its refusals are listed in [`agent-control.md`](agent-control.md).
 - A worker inherits `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` from its terminal, and the `config/launch-env-allowlist` floor keeps them; whether a real harness then reports native status under Firstmate's launch is not verified.
