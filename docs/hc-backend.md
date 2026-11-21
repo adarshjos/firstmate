@@ -58,9 +58,9 @@ Auto-detected hc spawns carry the same `herdr.space`/`herdr.tab` labels an expli
 The app is local GUI presentation only; detection reads the terminal's core-side label without requiring a live app window, so a surviving labeled terminal can still select hc after the GUI closes.
 Nothing here changes the remote `herdr` path.
 
-These limits apply to auto-detection specifically:
+Two limits apply to auto-detection specifically:
 
-- An hc home launches secondmates on hc, and `config/backend` pins that choice for a home that spawns them.
+- An auto-detected hc launches secondmates on hc; set `config/backend` to pin that choice.
   Liveness respawns a secondmate on the backend recorded in its meta.
 - Away-mode supervisor discovery and hc refusal are owned by [Away-mode supervisor backend](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target).
 

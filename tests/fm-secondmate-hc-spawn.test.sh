@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# tests/fm-secondmate-hc-spawn.test.sh - fm-spawn.sh --secondmate on backend=hc,
-# against a stateful fake hc CLI (FM_HC_BIN) and one seeded secondmate home.
-# The suite pins that an hc home launches a secondmate in a labeled terminal,
-# records the endpoint in meta, and refuses a second spawn while that terminal
-# lives.
+# fm-spawn.sh --secondmate on backend=hc, against a stateful fake hc CLI
+# (FM_HC_BIN): the spawn launches a labeled terminal, records the endpoint in
+# meta, and refuses a second spawn while that terminal lives.
 set -u
 
 # shellcheck source=tests/secondmate-helpers.sh disable=SC1091
@@ -107,7 +105,7 @@ SH
 }
 
 setup_world() {
-  mkdir -p "$HOME_DIR/projects" "$HOME_DIR/data" "$HOME_DIR/state"
+  mkdir -p "$HOME_DIR/projects" "$HOME_DIR/data" "$HOME_DIR/state" "$TMP_ROOT/user-home"
   fm_git_init_commit "$HOME_DIR/projects/alpha"
   fm_git_add_origin "$HOME_DIR/projects/alpha" "$TMP_ROOT/remotes/alpha.git"
   printf -- '- alpha [direct-PR] - alpha project (added 2026-06-22)\n' > "$HOME_DIR/data/projects.md"
@@ -132,7 +130,6 @@ hc_spawn() {
 
 test_secondmate_spawn_on_hc_records_endpoint() {
   local out rc=0 meta tag runs
-  mkdir -p "$TMP_ROOT/user-home"
   : > "$HC_DIR/log"
   out=$(hc_spawn) || rc=$?
   expect_code 0 "$rc" "a secondmate spawn on hc should succeed"$'\n'"$out"
@@ -140,7 +137,7 @@ test_secondmate_spawn_on_hc_records_endpoint() {
 
   tag=$(FM_HOME="$HOME_DIR" bash -c '. "'"$ROOT"'/bin/fm-backend.sh"; fm_backend_source hc; fm_backend_hometag')
   runs=$(grep $'\x1frun\x1f' "$HC_DIR/log")
-  assert_contains "$runs" $'--bg' "the terminal must start in the background"
+  assert_contains "$runs" '--bg' "the terminal must start in the background"
   assert_contains "$runs" $'--cwd\x1f'"$SUB" "the terminal must start in the secondmate home"
   assert_contains "$runs" "firstmate.task=fm-sm-hc" "the terminal must carry the task label"
   assert_contains "$runs" "firstmate.home=$tag" "the terminal must carry this home's label"
