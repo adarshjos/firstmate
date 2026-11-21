@@ -399,10 +399,27 @@
 #   resolver recorded (also `off`). An undefined role refuses the same way. The
 #   record lands in state/<id>.meta (role, parent, stage, stage_mode, attempt,
 #   toolset, input_digest; attempt defaults to 1, input_digest to the brief's
-#   sha256; toolset is the role's declared set, recorded but not yet applied to
-#   the launch) and on the task.dispatched ledger event. Without --role nothing here
-#   applies. Another stage flag without --role, --role on a --secondmate, and
-#   --role in a batch refuse. A relaunch ignores these flags and keeps the keys.
+#   sha256; toolset is the role's declared set) and on the task.dispatched
+#   ledger event. Without --role nothing here applies. Another stage flag
+#   without --role, --role on a --secondmate, and --role in a batch refuse. A
+#   relaunch ignores these flags and keeps the keys, and re-applies the
+#   recorded role's tool set (refusing when the policy no longer defines it).
+#   The role's toolset entry for its harness shapes the launch (a key left out
+#   constrains nothing; an empty list removes everything of that kind):
+#     claude  plugins    enabledPlugins in the per-launch --settings JSON: true
+#                        for the listed plugins, false for every other plugin
+#                        in the CLAUDE_CONFIG_DIR (else ~/.claude) settings.json
+#             mcp        server names from config/mcp-servers.json, written to
+#                        state/<id>.role-mcp.json and passed with
+#                        --strict-mcp-config --mcp-config
+#             disallowed names added to --disallowedTools after
+#                        config/crew-exclude-tools
+#     pi      tools      --tools allowlist
+#             extensions --no-extensions plus one -e per path
+#             skills     --no-skills plus one --skill per path
+#   Pi paths are absolute or relative to FM_HOME and must exist. Other
+#   harnesses record the toolset name only. A malformed entry or an unknown MCP
+#   server refuses before any task record exists.
 # Batch dispatch: pass one or more `id=repo` pairs instead of a single <id> <project>, e.g.
 #     fm-spawn.sh fix-a-k3=projects/foo add-b-q7=projects/bar [--scout]
 #   Each pair re-execs this script in single-task mode, so the single path stays the only
@@ -834,6 +851,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-config-inherit-lib.sh"
 # shellcheck source=bin/fm-exclude-tools-lib.sh
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
+# shellcheck source=bin/fm-toolset-lib.sh
+. "$SCRIPT_DIR/fm-toolset-lib.sh"
 if ! LAUNCH_ENV_ENABLED=$(fm_config_source_present "$CONFIG/launch-env-allowlist"); then
   exit 1
 fi
@@ -2996,7 +3015,7 @@ launch_template() {
   claude)
     printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDEPERMFLAG__ __CLAUDEADDDIRS__--settings __CLAUDESETTINGS__ '
     if [ "$kind" != secondmate ]; then
-      printf '%s' '__CLAUDEEXCLUDE__'
+      printf '%s' '__CLAUDEMCP____CLAUDEEXCLUDE__'
       printf '%s' "--append-system-prompt '$(spawn_claude_task_channel_statement)' "
       printf '%s' '--name __TASKNAME__ '
     fi
@@ -3052,7 +3071,7 @@ launch_template() {
       # project-trust gate does not fire on it.
       printf '%s' ' __MODELFLAG____EFFORTFLAG__-e __PITURNEND__ -e __PIWATCH__ -e __PIEXT__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     else
-      printf '%s' ' --name __TASKNAME__ __MODELFLAG____EFFORTFLAG__-e __PIEXT__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+      printf '%s' ' --name __TASKNAME__ __MODELFLAG____EFFORTFLAG____PITOOLSET__-e __PIEXT__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     fi
     ;;
   # omp (Oh My Pi), a Pi fork. Same one-positional-brief, --model, --thinking,
@@ -3356,11 +3375,16 @@ fi
 
 STAGE_RECORD=
 STAGE_TOOLSET=
+TOOLSET_ENTRY=
+TS_CLAUDE_SETTINGS=
+TS_MCP_JSON=
+TS_PI_FLAGS=
 if [ -n "$STAGE_ROLE" ] && [ "$RELAUNCH" -eq 0 ]; then
   if role_profile=$("$SCRIPT_DIR/fm-pipeline-policy.sh" query role "$STAGE_ROLE" --file "$CONFIG/crew-dispatch.json" 2>&1); then
     role_fields=$(jq -r '.harness, (.model // ""), (.effort // ""), (.toolset // "")' <<<"$role_profile")
     { read -r role_harness; read -r role_model; read -r role_effort; read -r STAGE_TOOLSET; } <<<"$role_fields" || true
     case "$STAGE_TOOLSET" in *[!A-Za-z0-9._-]*) echo "error: --role $STAGE_ROLE: the policy names a toolset that is not a plain name" >&2; exit 1 ;; esac
+    role_toolset_load "$STAGE_ROLE" || exit 1
     if [ -z "$DISPATCH_OVERRIDE" ] \
       && { [ "$RAW_LAUNCH" -eq 1 ] || [ "$HARNESS" != "$role_harness" ] \
         || { [ -n "$role_model" ] && [ "${MODEL:-}" != "$role_model" ]; } \
@@ -3469,6 +3493,13 @@ fi
 EXCLUDE_TOOLS=
 if [ "$KIND" != secondmate ]; then
   EXCLUDE_TOOLS=$(fm_exclude_tools_check "$HARNESS" "$RAW_LAUNCH" "$CONFIG") || exit 1
+fi
+if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" != secondmate ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  STAGE_TOOLSET=$(fm_meta_get "$RELAUNCH_META" toolset)
+  [ -z "$STAGE_TOOLSET" ] || role_toolset_load "$(fm_meta_get "$RELAUNCH_META" role)" || exit 1
+fi
+if [ -n "$TOOLSET_ENTRY" ] && [ "$KIND" != secondmate ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  role_toolset_resolve || exit 1
 fi
 
 case "$HARNESS" in
@@ -7668,12 +7699,19 @@ LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
 CLAUDE_EXCLUDE=
 [ -z "$EXCLUDE_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$EXCLUDE_TOOLS") "
 LAUNCH=${LAUNCH//__CLAUDEEXCLUDE__/$CLAUDE_EXCLUDE}
+CLAUDE_MCP=
+if [ -n "$TS_MCP_JSON" ]; then
+  (umask 077; printf '%s\n' "$TS_MCP_JSON" >"$STATE/$ID.role-mcp.json")
+  CLAUDE_MCP="--strict-mcp-config --mcp-config $(shell_quote "$STATE_REAL/$ID.role-mcp.json") "
+fi
+LAUNCH=${LAUNCH//__CLAUDEMCP__/$CLAUDE_MCP}
+LAUNCH=${LAUNCH//__PITOOLSET__/$TS_PI_FLAGS}
 case "$LAUNCH" in
 *__CLAUDESETTINGS__*)
   if [ "$KIND" = secondmate ]; then
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
   else
-    claude_settings="'{\"feedbackDrafts\":\"off\"__CLAUDEATTRIBUTION__}'"
+    claude_settings="'{\"feedbackDrafts\":\"off\"__CLAUDEATTRIBUTION__$TS_CLAUDE_SETTINGS}'"
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$claude_settings}
   fi
   ;;
