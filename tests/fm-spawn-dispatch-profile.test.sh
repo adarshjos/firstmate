@@ -647,21 +647,30 @@ test_task_without_a_role_records_no_stage_keys() {
   pass "a task with no role behaves as before and records no stage keys"
 }
 
+test_ship_spawn_records_the_test_command() {
+  local rec id
+  id=test-command-z17
+  rec=$(make_spawn_case test-command claude "$id")
+  read_case_record "$rec"
+  printf 'Land gate test command: make check\n' >> "$HOME_DIR/data/$id/brief.md"
+  run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" >/dev/null \
+    || fail 'a ship spawn with a test command line should launch'
+  assert_meta_line "$HOME_DIR/state/$id.meta" 'test_command=make check' 'the brief test command was not recorded'
+  pass 'a ship spawn records the brief test command in the task meta'
+}
+
 test_empty_role_and_bad_attempt_refuse() {
   local bad
   role_spawn role-empty --harness claude --model claude-opus-5-5 --effort high --role ''
   expect_code 1 "$ROLE_STATUS" "an empty --role must not skip enforcement: $ROLE_OUT"
   assert_contains "$ROLE_OUT" '--role requires a non-empty value' "empty --role was not named"
   assert_absent "$HOME_DIR/state/$ROLE_ID.meta" "an empty --role should refuse before task publication"
-  for bad in 0 00 x 1x 1234567890; do
+  for bad in 0 00 007 x 1x 1234567890; do
     role_spawn "role-attempt-$bad" --harness claude --model claude-opus-5-5 --effort high --role architect-a --attempt "$bad"
     expect_code 1 "$ROLE_STATUS" "--attempt $bad should be refused: $ROLE_OUT"
     assert_contains "$ROLE_OUT" '--attempt must be a positive integer' "--attempt $bad was not named"
   done
-  role_spawn role-attempt-padded --harness claude --model claude-opus-5-5 --effort high --role architect-a --attempt 007
-  expect_code 0 "$ROLE_STATUS" "a zero-padded attempt should launch: $ROLE_OUT"
-  assert_meta_line "$HOME_DIR/state/$ROLE_ID.meta" 'attempt=7' "attempt was not normalized to 7"
-  pass "an empty --role and a non-positive or oversized --attempt refuse; a padded attempt is normalized"
+  pass "an empty --role and a non-positive, zero-padded or oversized --attempt refuse"
 }
 
 test_role_with_an_unplain_toolset_name_refuses() {
@@ -3249,6 +3258,7 @@ test_task_without_a_role_records_no_stage_keys
 test_stage_flags_without_a_role_refuse
 test_role_with_an_unplain_toolset_name_refuses
 test_role_refuses_on_a_secondmate_and_in_a_batch
+test_ship_spawn_records_the_test_command
 test_empty_role_and_bad_attempt_refuse
 test_recorded_dispatch_selection_leaves_unset_effort_unbound
 test_recorded_dispatch_selection_refuses_raw_launch_without_override

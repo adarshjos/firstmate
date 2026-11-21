@@ -142,12 +142,10 @@ test_fanout_writes_one_filled_brief_and_dispatch_record_per_lane() {
     assert_grep "EVIDENCE-LINE: the repo has one queue today." "$brief" "$id brief lacks the evidence pack"
     assert_no_regex '^\{(TASK|FIRSTMATE_SPEC)\}$' "$brief" "$id brief still holds a placeholder"
     assert_grep "data/$id/report.md" "$brief" "$id brief names its report path"
-    assert_present "$HOME_DIR/data/$id/dispatch-resolution.json" "$id needs a dispatch record for spawn"
+    assert_absent "$HOME_DIR/data/$id/dispatch-resolution.json" "$id: fm-dispatch-resolve owns that record, fanout must not write it"
   done
-  assert_equals clear "$(jq -r .status "$HOME_DIR/data/par-architect-b/dispatch-resolution.json")" "dispatch record status"
-  assert_equals gpt-6.1-sol "$(jq -r .profile.model "$HOME_DIR/data/par-architect-b/dispatch-resolution.json")" "dispatch record model"
   assert_no_grep "architect-a" "$HOME_DIR/data/par-architect-b/brief.md" "a lane brief never names another lane"
-  pass "fanout writes one filled brief and one dispatch record per lane"
+  pass "fanout writes one filled brief per lane and no dispatch record"
 }
 
 test_fanout_with_adds_an_optional_role_and_refuses_unknown() {

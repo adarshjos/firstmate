@@ -62,6 +62,8 @@ if [ "${FM_TEST_SEAM:-}" = 1 ]; then
   [ -z "${FM_STAGE_BRIEF_BIN:-}" ] || BRIEF_BIN=$FM_STAGE_BRIEF_BIN
 fi
 BLIND_BIN="$DATA/blind-merge/blind.sh"
+# shellcheck source=bin/fm-pr-lib.sh
+. "$SCRIPT_DIR/fm-pr-lib.sh"
 
 usage() {
   sed -n '/^# Usage:/,/^#$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
@@ -91,14 +93,6 @@ attempt_ok() {
     '' | *[!0-9]* | 0* ) return 1 ;;
   esac
   [ "${#1}" -le 9 ]
-}
-
-hash_stdin() {
-  if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 | awk '{print $1}'
-  else
-    sha256sum | awk '{print $1}'
-  fi
 }
 
 stage_dir() {  # <parent> <stage> <attempt>
@@ -143,7 +137,7 @@ record_update() {  # <record> <filter> [jq-args...]
   printf '%s\n' "$out" | write_atomic "$rec"
 }
 
-spawn_lane() {  # <role> <id>; uses fanout's variables
+spawn_lane() {  # <role> <id>; reads cmd_fanout's locals
   local role=$1 id=$2 profile harness model effort brief spec tmp
   profile=$("$POLICY_BIN" query role "$role" --file "$POLICY" 2>&1) || die 2 "role $role: $profile"
   harness=$(jq -r '.harness' <<<"$profile")
@@ -157,7 +151,7 @@ spawn_lane() {  # <role> <id>; uses fanout's variables
   spec="$DATA/$id/.stage-spec.$$"
   {
     printf 'You are the %s lane of the %s stage (attempt %s).\n' "$role" "$stage" "$attempt"
-    printf 'Answer the question above on your own. Other lanes answer the same question; never read their output.\n'
+    printf 'Answer from the question above and the evidence pack only. Other lanes answer the same question on their own.\n'
     if [ -n "$evidence" ]; then
       printf '\nEvidence pack:\n'
       cat "$evidence"
@@ -172,12 +166,6 @@ spawn_lane() {  # <role> <id>; uses fanout's variables
   rm -f "$spec" "$tmp"
   [ "$fill_rc" -eq 0 ] || return 1
 
-  jq -cn --arg id "$id" --arg h "$harness" --arg m "$model" --arg e "$effort" '
-    def opt: if . == "" then null else . end;
-    {task: $id, status: "clear", source: "fm-stage",
-     profile: {harness: $h, model: ($m | opt), effort: ($e | opt)}}' \
-    > "$DATA/$id/dispatch-resolution.json" || return 1
-
   local args=("$id" "$project" --scout --harness "$harness")
   [ -z "$model" ] || args+=(--model "$model")
   [ -z "$effort" ] || args+=(--effort "$effort")
@@ -188,10 +176,9 @@ spawn_lane() {  # <role> <id>; uses fanout's variables
 
 cmd_fanout() {
   [ "$#" -ge 2 ] || die_usage "fanout needs <parent> <stage>"
-  parent=$1
-  stage=$2
+  local parent=$1 stage=$2
   shift 2
-  project="" question="" evidence="" pipeline_mode=full attempt=1
+  local project="" question="" evidence="" pipeline_mode=full attempt=1 digest
   local with=() value
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -244,13 +231,13 @@ cmd_fanout() {
   roles_json=$(printf '%s\n' "${roles[@]}" | jq -nRc '[inputs]')
 
   digest=$({
-    printf 'question:%s\n' "$(hash_stdin < "$question")"
+    printf 'question:%s\n' "$(fm_pr_sha256 - < "$question")"
     if [ -n "$evidence" ]; then
-      printf 'evidence:%s\n' "$(hash_stdin < "$evidence")"
+      printf 'evidence:%s\n' "$(fm_pr_sha256 - < "$evidence")"
     else
       printf 'evidence:none\n'
     fi
-  } | hash_stdin)
+  } | fm_pr_sha256 -)
 
   local dir rec out
   dir=$(stage_dir "$parent" "$stage" "$attempt")
@@ -357,7 +344,7 @@ cmd_join() {
     bash "$BLIND_BIN" --seed "$parent/$stage/$attempt" --out "$tmp" "${reports[@]}" >/dev/null ||
       { rm -rf "$tmp"; die 1 "blind.sh failed; nothing written"; }
     files=$(cd "$tmp" && for name in report-*.md; do
-      [ -f "$name" ] && printf '%s\t%s\n' "$name" "$(hash_stdin < "$name")"
+      [ -f "$name" ] && printf '%s\t%s\n' "$name" "$(fm_pr_sha256 - < "$name")"
     done)
     if [ "$(printf '%s\n' "$files" | grep -c .)" -ne "${#reports[@]}" ]; then
       rm -rf "$tmp"
@@ -370,7 +357,7 @@ cmd_join() {
   else
     local i
     files=$(for i in "${!sorted[@]}"; do
-      printf '%s\t%s\n' "${sorted[$i]}" "$(hash_stdin < "${reports[$i]}")"
+      printf '%s\t%s\n' "${sorted[$i]}" "$(fm_pr_sha256 - < "${reports[$i]}")"
     done)
   fi
 

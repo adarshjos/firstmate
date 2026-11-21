@@ -1014,6 +1014,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-dod-lib.sh"
 # shellcheck source=bin/fm-role-lib.sh
 . "$SCRIPT_DIR/fm-role-lib.sh"
+# shellcheck source=bin/fm-land-gate-lib.sh
+. "$SCRIPT_DIR/fm-land-gate-lib.sh"
 # shellcheck source=bin/fm-trace-context-lib.sh
 . "$SCRIPT_DIR/fm-trace-context-lib.sh"
 # shellcheck source=bin/fm-remote-readiness-lib.sh
@@ -1184,7 +1186,7 @@ for a in "$@"; do
   --pipeline-mode=*) STAGE_MODE=${a#--pipeline-mode=} ;;
   --attempt) want_value=attempt ;;
   --attempt=*) STAGE_ATTEMPT=${a#--attempt=} ;;
-  --input-digest) want_value=input-digest ;;
+  --input-digest) want_value='input-digest' ;;
   --input-digest=*) STAGE_DIGEST=${a#--input-digest=} ;;
   --hermes-profile) want_value=hermes-profile ;;
   --hermes-profile=*) HERMES_PROFILE=${a#--hermes-profile=}; HERMES_PROFILE_SET=1 ;;
@@ -1272,9 +1274,9 @@ if [ -n "$STAGE_ROLE" ]; then
   for stage_value in "$STAGE_ROLE" "$STAGE_PARENT" "$STAGE_NAME" "$STAGE_MODE"; do
     case "$stage_value" in *[!A-Za-z0-9._-]*) echo "error: --role, --parent, --stage, and --pipeline-mode take letters, digits, dot, dash, and underscore only" >&2; exit 1 ;; esac
   done
-  case "${STAGE_ATTEMPT:-1}" in *[!0-9]*) STAGE_ATTEMPT=0 ;; esac
+  STAGE_ATTEMPT=${STAGE_ATTEMPT:-1}
+  case "$STAGE_ATTEMPT" in *[!0-9]*|0*) STAGE_ATTEMPT=0 ;; esac
   [ "${#STAGE_ATTEMPT}" -le 9 ] || STAGE_ATTEMPT=0
-  STAGE_ATTEMPT=$((10#${STAGE_ATTEMPT:-1}))
   [ "$STAGE_ATTEMPT" -gt 0 ] || { echo "error: --attempt must be a positive integer of at most 9 digits" >&2; exit 1; }
   case "$STAGE_DIGEST" in *[![:print:]]*) echo "error: --input-digest must be printable" >&2; exit 1 ;; esac
 fi
@@ -2616,7 +2618,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   # owns that vocabulary). The proof itself lives in one place for the whole
   # control plane - fm_control_endpoint_absence_verdict - so `exit` and
   # `relaunch` cannot reach two different answers about one endpoint.
-  RELAUNCH_STATE=$(fm_control_relaunch_agent_state "$BACKEND" "$RELAUNCH_TARGET")
+  RELAUNCH_STATE=$(fm_backend_agent_state "$BACKEND" "$RELAUNCH_TARGET")
   if fm_control_absence_recheck_applies "$BACKEND" "$RELAUNCH_STATE"; then
     RELAUNCH_ABSENCE=$(fm_control_endpoint_absence_verdict "$BACKEND" "$RELAUNCH_TARGET" "$RELAUNCH_META")
     case "${RELAUNCH_ABSENCE%%$'\t'*}" in
@@ -3348,7 +3350,14 @@ esac
 
 case "$DISPATCH_OVERRIDE" in *[![:print:]]*) echo 'error: --dispatch-override must be a printable reason' >&2; exit 1 ;; esac
 DISPATCH_RECORD="$DATA/$ID/dispatch-resolution.json"
-if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
+# launch_matches_profile <harness> <model> <effort>: the launch flags equal a policy profile.
+launch_matches_profile() {
+  [ "$RAW_LAUNCH" -eq 0 ] && [ "$HARNESS" = "$1" ] \
+    && { [ -z "$2" ] || [ "${MODEL:-}" = "$2" ]; } \
+    && { [ -z "$3" ] || [ "${EFFORT:-}" = "$3" ]; }
+}
+# --role names the policy profile, so the role check below replaces the dispatch record.
+if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -z "$STAGE_ROLE" ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
   if [ ! -e "$DISPATCH_RECORD" ]; then
     echo "error: config/crew-dispatch.json is active and task $ID has no recorded dispatch resolution; run bin/fm-dispatch-resolve.sh $DATA/$ID/brief.md --project <name> first" >&2
     exit 1
@@ -3363,9 +3372,7 @@ if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-disp
     exit 1
   fi
   if [ "$dispatch_status" = clear ] && [ -z "$DISPATCH_OVERRIDE" ] \
-    && { [ "$RAW_LAUNCH" -eq 1 ] || [ "$HARNESS" != "$selected_harness" ] \
-      || { [ -n "$selected_model" ] && [ "${MODEL:-}" != "$selected_model" ]; } \
-      || { [ -n "$selected_effort" ] && [ "${EFFORT:-}" != "$selected_effort" ]; }; }; then
+    && ! launch_matches_profile "$selected_harness" "$selected_model" "$selected_effort"; then
     echo "error: launch flags do not match the clear dispatch selection --harness $selected_harness${selected_model:+ --model $selected_model}${selected_effort:+ --effort $selected_effort} recorded in $DISPATCH_RECORD; pass those flags with no raw launch command, or record this task's override with --dispatch-override <reason>" >&2
     exit 1
   fi
@@ -3383,10 +3390,7 @@ if [ -n "$STAGE_ROLE" ] && [ "$RELAUNCH" -eq 0 ]; then
     { read -r role_harness; read -r role_model; read -r role_effort; read -r STAGE_TOOLSET; } <<<"$role_fields" || true
     case "$STAGE_TOOLSET" in *[!A-Za-z0-9._-]*) echo "error: --role $STAGE_ROLE: the policy names a toolset that is not a plain name" >&2; exit 1 ;; esac
     role_toolset_load "$STAGE_ROLE" || exit 1
-    if [ -z "$DISPATCH_OVERRIDE" ] \
-      && { [ "$RAW_LAUNCH" -eq 1 ] || [ "$HARNESS" != "$role_harness" ] \
-        || { [ -n "$role_model" ] && [ "${MODEL:-}" != "$role_model" ]; } \
-        || { [ -n "$role_effort" ] && [ "${EFFORT:-}" != "$role_effort" ]; }; }; then
+    if [ -z "$DISPATCH_OVERRIDE" ] && ! launch_matches_profile "$role_harness" "$role_model" "$role_effort"; then
       echo "error: launch flags do not match the role profile $STAGE_ROLE --harness $role_harness${role_model:+ --model $role_model}${role_effort:+ --effort $role_effort} from $CONFIG/crew-dispatch.json; pass those flags with no raw launch command, or record this task's override with --dispatch-override <reason>" >&2
       exit 1
     fi
@@ -3395,11 +3399,7 @@ if [ -n "$STAGE_ROLE" ] && [ "$RELAUNCH" -eq 0 ]; then
     exit 1
   fi
   if [ -z "$STAGE_DIGEST" ] && [ -f "$DATA/$ID/brief.md" ]; then
-    if command -v shasum >/dev/null 2>&1; then
-      STAGE_DIGEST=$(shasum -a 256 "$DATA/$ID/brief.md" | awk '{print "sha256:" $1}')
-    elif command -v sha256sum >/dev/null 2>&1; then
-      STAGE_DIGEST=$(sha256sum "$DATA/$ID/brief.md" | awk '{print "sha256:" $1}')
-    fi
+    STAGE_DIGEST=$(fm_pr_sha256 "$DATA/$ID/brief.md") && STAGE_DIGEST="sha256:$STAGE_DIGEST" || STAGE_DIGEST=
   fi
   STAGE_RECORD=$(jq -cn --arg parent "$STAGE_PARENT" --arg mode "$STAGE_MODE" --arg stage "$STAGE_NAME" --arg role "$STAGE_ROLE" \
     --argjson attempt "$STAGE_ATTEMPT" --arg effort "${EFFORT:-}" --arg toolset "$STAGE_TOOLSET" --arg digest "$STAGE_DIGEST" \
@@ -7456,7 +7456,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort test_command opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7487,6 +7487,11 @@ preserve_relaunch_meta() {
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_prefix=$EXTERNAL_BACKUP_PREFIX"
   echo "model=${MODEL:-default}"
   echo "effort=${EFFORT:-default}"
+  # The command the review flow and the land gate run; absent when the brief and the project name none.
+  if [ "$KIND" = ship ]; then
+    TEST_COMMAND=$(fm_test_command /dev/null "$DATA/$ID/brief.md" "$WT")
+    [ -z "$TEST_COMMAND" ] || printf 'test_command=%s\n' "$TEST_COMMAND"
+  fi
   [ -z "$DISPATCH_OVERRIDE" ] || printf 'dispatch_override=%s\n' "$DISPATCH_OVERRIDE"
   if [ -n "$STAGE_RECORD" ]; then
     echo "role=$STAGE_ROLE"
