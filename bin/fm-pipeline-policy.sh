@@ -21,7 +21,10 @@
 #   modes        name -> non-empty list of stage names.
 #   stages       name -> {roles, optional?, join?, blind?}; roles is non-empty
 #                and every listed role, optional ones included, is defined.
-#   review       required, ready_line, skip_file, pr_agent_max_rounds (integer >= 1).
+#   review       required, ready_line, skip_file, pr_agent_max_rounds (integer >= 1),
+#                high_risk_paths and safety_paths (lists of path patterns that
+#                bin/fm-review-flow.sh reads; both optional), and test_map (path
+#                pattern -> list of test files; optional).
 #   retry        name -> {backoff_secs? (non-negative integers), then?}.
 #   concurrency  same_files.
 #   rules[].role when present, must name a defined role.
@@ -119,6 +122,10 @@ def count: type == "number" and . == floor and . >= 0;
       ((.review // {}) as $v
         | (if ($v | has("required")) and (($v.required | strs) | not) then "review.required must be a list of names" else empty end),
           (if ($v | has("ready_line")) and (($v.ready_line | strs) | not) then "review.ready_line must be a list of strings" else empty end),
+          (if ($v | has("high_risk_paths")) and (($v.high_risk_paths | strs) | not) then "review.high_risk_paths must be a list of non-empty path patterns" else empty end),
+          (if ($v | has("safety_paths")) and (($v.safety_paths | strs) | not) then "review.safety_paths must be a list of non-empty path patterns" else empty end),
+          (if ($v | has("test_map")) and (($v.test_map | type == "object" and all($v.test_map[]; strs)) | not)
+           then "review.test_map must map path patterns to lists of test file paths" else empty end),
           (if ($v | has("skip_file")) and (($v.skip_file | isstr) | not) then "review.skip_file must be a non-empty string" else empty end),
           (if ($v | has("pr_agent_max_rounds")) and (($v.pr_agent_max_rounds | count and . >= 1) | not)
            then "review.pr_agent_max_rounds must be an integer of at least 1" else empty end)),

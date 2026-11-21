@@ -82,6 +82,25 @@ test_bad_review_rounds_refuses() {
     "$(variant bad-rounds '.review.pr_agent_max_rounds = "three"')" "pr_agent_max_rounds"
 }
 
+test_bad_risk_paths_refuse() {
+  refuses "non-list safety_paths refuses" \
+    "$(variant bad-safety '.review.safety_paths = "bin/"')" "review.safety_paths"
+  refuses "empty-string high_risk_paths entry refuses" \
+    "$(variant bad-high-risk '.review.high_risk_paths = ["bin/", ""]')" "review.high_risk_paths"
+}
+
+test_bad_test_map_refuses() {
+  refuses "non-object test_map refuses" \
+    "$(variant bad-map-type '.review.test_map = ["tests/a.test.sh"]')" "review.test_map"
+  refuses "test_map value that is not a list of paths refuses" \
+    "$(variant bad-map-value '.review.test_map["bin/x.sh"] = "tests/x.test.sh"')" "review.test_map"
+}
+
+test_risk_paths_are_optional() {
+  accepts "a review section without the risk path keys validates" \
+    "$(variant no-risk-paths 'del(.review.high_risk_paths, .review.safety_paths)')"
+}
+
 test_bad_backoff_refuses() {
   refuses "negative backoff_secs refuses" \
     "$(variant bad-backoff '.retry.transport.backoff_secs = [60, -1]')" "backoff_secs"
@@ -142,6 +161,7 @@ test_query_sections() {
     printf '%s' "$out" | jq -e . > /dev/null || fail "query $section is not JSON: $out"
   done
   [ "$(bash "$TOOL" query review --file "$FIXTURE" | jq -r .pr_agent_max_rounds)" = "3" ] || fail "query review wrong rounds"
+  [ "$(bash "$TOOL" query review --file "$FIXTURE" | jq -r '.safety_paths | join(",")')" = "bin/,.agents/skills/" ] || fail "query review wrong safety_paths"
   pass "query review, retry and concurrency print their sections"
 }
 
@@ -182,6 +202,9 @@ fm_test_run \
   test_stage_without_roles_key_refuses \
   test_rule_with_unknown_role_refuses \
   test_bad_review_rounds_refuses \
+  test_bad_risk_paths_refuse \
+  test_bad_test_map_refuses \
+  test_risk_paths_are_optional \
   test_bad_backoff_refuses \
   test_malformed_json_refuses \
   test_missing_file_refuses \
