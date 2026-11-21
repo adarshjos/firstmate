@@ -99,9 +99,8 @@
 #              it continues the same agent rather than a fresh one
 #              (fm_control_backend_relaunch_supported).
 #              On hc only a crewmate or scout whose terminal already holds an
-#              idle shell relaunches; it adopts that terminal, runs no `exit`,
-#              and refuses a live, unreadable, finished, or missing terminal
-#              (fm_control_relaunch_agent_state).
+#              idle shell relaunches, and it runs no `exit`; docs/agent-control.md
+#              lists the refusals (fm_control_relaunch_agent_state).
 #              --note is required for a ship or scout, whose replacement
 #              inherits the local copy but none of the conversation; a
 #              secondmate reconciles its own home's records at startup, so its
@@ -143,8 +142,8 @@
 #     agent stopped" postcondition cannot be proven. Relaunch also requires
 #     replacement support, which t3code lacks. zellij, orca, cmux, paseo, and tern are
 #     refused rather than reported as successful blind. hc is the one
-#     relaunch-only exception: `exit` and `interrupt` refuse there, and `relaunch`
-#     adopts an idle shell (crewmate or scout) whose process scan is readable.
+#     relaunch-only exception: `exit` refuses there, and `relaunch` adopts an
+#     idle shell (crewmate or scout) whose process scan is readable.
 #   - An ambiguous or unreadable endpoint state refuses; only a positively
 #     classified state acts (a Rex `unreadable` first goes through the absence
 #     proof `exit` describes, and refuses unless that proof settles it).

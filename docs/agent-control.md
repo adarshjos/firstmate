@@ -187,12 +187,12 @@ The worktree and the task's records are unaffected either way.
 - A backend that cannot deliver the harness's interrupt key, or the composer clear that key needs, is refused rather than sent a different key.
   Orca's terminal API exposes only an interrupt and an Enter, so it can deliver neither Escape nor Ctrl+U.
   T3 Code has no composer, so Escape and Ctrl+C are both a turn interrupt and Ctrl+U is refused.
-- `exit` and `relaunch` require a backend with a recovery-grade agent-state classifier - tmux, herdr, rex, and t3code - because without one the "the agent stopped" postcondition cannot be proven.
+- `exit` and `relaunch` require a backend with a recovery-grade agent-state classifier - tmux, herdr, rex, and t3code; hc for `relaunch` only, below - because without one the "the agent stopped" postcondition cannot be proven.
   zellij, orca, cmux, and paseo are refused rather than reported as successful blind.
 - On t3code, `exit` refuses before anything is sent: a T3 thread has no composer for a typed exit command, and T3's `/mcp` tools offer no session stop.
 - `relaunch` additionally requires a backend that can host a replacement agent - tmux, herdr, rex, and hc.
   t3code is refused before anything is stopped: a T3 thread keeps its conversation, so a new turn or a provider change on it continues the same agent rather than launching a fresh one.
-- hc is a relaunch-only exception to the classifier list above: `exit` and `interrupt` still refuse on it, while `relaunch` adopts a terminal that holds an idle shell, for a crewmate or scout only.
+- On hc, `exit` refuses and `relaunch` adopts a terminal that holds an idle shell, for a crewmate or scout only.
   The shell counts as agent-free only while hc's process-group scan is readable (`fm_control_relaunch_agent_state`), because an unreadable scan reads the same as an empty group.
   A live agent, an unreadable terminal, a finished or missing terminal, an unreadable scan, and a secondmate all refuse before anything is typed or created, and the recorded worktree is never touched.
 - An ambiguous or unreadable endpoint state refuses.

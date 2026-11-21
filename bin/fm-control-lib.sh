@@ -370,8 +370,8 @@ fm_control_backend_state_verified() {  # <backend>
 
 # Whether a relaunch may treat <backend>'s agent-state reading as proof:
 # fm_control_backend_state_verified plus hc, trusted only to adopt an idle shell
-# (`dead`). `exit` and `interrupt` stay refused on hc because nothing here has
-# verified an hc agent stopping.
+# (`dead`). `exit` stays refused on hc because nothing here has verified an hc
+# agent stopping.
 fm_control_backend_relaunch_state_verified() {  # <backend>
   fm_control_backend_state_verified "${1-}" || [ "${1-}" = hc ]
 }

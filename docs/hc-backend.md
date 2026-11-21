@@ -127,7 +127,7 @@ An input, capture, or close that carries the task label refuses a terminal whose
 - Right after a terminal starts, `hc get` can report no foreground process yet, and agent state reads `unreadable` until the shell is up.
 - `--secondmate` spawns are refused, and so is relaunching a secondmate.
 - `bin/fm-control.sh relaunch` works on hc for a crewmate or scout whose terminal holds an idle shell, such as after a Herdr core restart: the terminal is adopted and the recorded worktree is reused untouched.
-  It refuses a live agent, an unreadable terminal, a finished or missing terminal, or a process-group scan it cannot read; `exit` and `interrupt` on hc keep their existing behavior ([`agent-control.md`](agent-control.md)).
+  Its refusals are listed in [`agent-control.md`](agent-control.md).
 - A worker inherits `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` from its terminal, and the `config/launch-env-allowlist` floor keeps them; whether a real harness then reports native status under Firstmate's launch is not verified.
 - Naming a Herdr.app space needs the app window and is not done.
   The `herdr.space`/`herdr.tab` label contract above is the app's documented bridge (its window projects labeled terminals as spaces/tabs and keeps unlabeled ones hidden), verified against a real window: [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) records the live exercise.
