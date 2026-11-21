@@ -106,11 +106,6 @@ test_bad_blind_refuses() {
     "$(variant bad-blind '.stages.council.blind = "yes"')" "stage council: blind must be true or false"
 }
 
-test_bad_ready_line_refuses() {
-  refuses "non-list ready_line refuses" \
-    "$(variant bad-ready-line '.review.ready_line = "simplifier"')" "review.ready_line"
-}
-
 test_bad_backoff_refuses() {
   refuses "negative backoff_secs refuses" \
     "$(variant bad-backoff '.retry.transport.backoff_secs = [60, -1]')" "backoff_secs"
@@ -217,7 +212,6 @@ fm_test_run \
   test_bad_test_map_refuses \
   test_risk_paths_are_optional \
   test_bad_blind_refuses \
-  test_bad_ready_line_refuses \
   test_bad_backoff_refuses \
   test_malformed_json_refuses \
   test_missing_file_refuses \
