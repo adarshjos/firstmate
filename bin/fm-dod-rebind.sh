@@ -19,7 +19,7 @@ set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
-FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+FM_HOME="${FM_HOME:-$FM_ROOT}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
@@ -100,7 +100,7 @@ if [ "$NEW" != "$OLD" ]; then
   saved=$(mktemp "$STATE/.rebind-saved-$ID.XXXXXX")
   staged=$(mktemp "$STATE/.rebind-$ID.XXXXXX")
   cp "$META" "$saved"
-  { grep -v '^local_done_head=' "$saved" || true
+  { grep -Ev '^local_done_head(_superseded)?=' "$saved" || true
     printf 'local_done_head_superseded=%s\nlocal_done_head=%s\n' "$OLD" "$NEW"
   } > "$staged"
   fm_backlog_record_publish "$staged" "$META" 'local readiness metadata' "$STATE" || {

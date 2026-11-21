@@ -7,10 +7,9 @@
 #       line) and returns 0 only when the gate exits 0. The gate runs as
 #       `<gate> [gate-args...] <task-id>`; the PR landing passes `--mode pr`.
 #       No config file means no gate. A config that names no executable file
-#       refuses. Reads FM_HOME,
-#       FM_CONFIG_OVERRIDE and STATE from the caller. bin/fm-merge-local.sh and
-#       bin/fm-pr-merge.sh are its only callers; the gate's own checks and skip
-#       syntax are the gate's business.
+#       refuses. Reads FM_HOME, FM_CONFIG_OVERRIDE and STATE from the caller.
+#       bin/fm-merge-local.sh and bin/fm-pr-merge.sh are its only callers; the
+#       gate's own checks and skip syntax are the gate's business.
 #   fm_test_command <meta> <brief> [<tree>]
 #       Prints the task's test command: test_command= in the meta, else the
 #       brief's `Land gate test command: <command>` line, else `make test` when

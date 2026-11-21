@@ -54,7 +54,8 @@
 #              reruns the review.
 #   full-tests Runs the declared test command once, after the reviews and before
 #              the final record. Output goes to review-flow/full-tests.log. A pass
-#              holds until the head changes.
+#              holds until the head changes. The flow cannot filter the command, so
+#              a command that walks every test must skip files that set file times.
 #   final      Writes final.json with ready_line, the text the ready `done:` line
 #              needs ("simplifier: ...; PR-Agent: <n> rounds ...").
 #
@@ -228,17 +229,25 @@ HIGH_RISK_PATHS=''
 TEST_MAP=''
 
 load_policy() {
-  local file="$CONFIG/crew-dispatch.json" out rc extra=''
+  local file="$CONFIG/crew-dispatch.json" out rc extra='' tab kind a b
   if [ -f "$file" ]; then
     out=$(bash "$POLICY_BIN" query review --file "$file" 2> "$FLOW_DIR/.policy.err") && rc=0 || rc=$?
     case "$rc" in
       0)
-        MAX_ROUNDS=$(printf '%s' "$out" | jq -r '.pr_agent_max_rounds // 2')
-        extra=$(printf '%s' "$out" | jq -r '(.safety_paths // [])[]')
-        TEST_MAP=$(printf '%s' "$out" | jq -r '(.test_map // {}) | to_entries[] | "\(.key)\t\(.value | join(" "))"')
-        if [ "$(printf '%s' "$out" | jq -r 'has("high_risk_paths")')" = true ]; then
-          HIGH_RISK_PATHS=$(printf '%s' "$out" | jq -r '.high_risk_paths[]')
-        fi
+        tab=$(printf '\t')
+        while IFS="$tab" read -r kind a b; do
+          case "$kind" in
+            R) MAX_ROUNDS=$a ;;
+            S) extra="$extra$a"$'\n' ;;
+            M) TEST_MAP="$TEST_MAP$a$tab$b"$'\n' ;;
+            H) HIGH_RISK_PATHS="$HIGH_RISK_PATHS$a"$'\n' ;;
+          esac
+        done <<EOF
+$(printf '%s' "$out" | jq -r '"R\t\(.pr_agent_max_rounds // 2)",
+  ((.safety_paths // [])[] | "S\t\(.)"),
+  ((.test_map // {}) | to_entries[] | "M\t\(.key)\t\(.value | join(" "))"),
+  ((.high_risk_paths // [])[] | "H\t\(.)")')
+EOF
         ;;
       1) ;;
       *) cat "$FLOW_DIR/.policy.err" >&2; rm -f "$FLOW_DIR/.policy.err"; exit 2 ;;
