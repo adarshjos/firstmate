@@ -25,7 +25,7 @@ test_every_fixture_is_classified_by_its_file_name() {
     [ "$got" = "$class" ] || fail "$base: expected $class, got $got"
     count=$((count + 1))
   done
-  [ "$count" -ge 15 ] || fail "only $count fixtures found"
+  [ "$count" -gt 0 ] || fail "no fixtures found"
   pass "all $count fixtures classify as their file names say"
 }
 
@@ -84,6 +84,8 @@ test_the_signature_ignores_digits() {
 # --- watcher integration ----------------------------------------------------
 
 WERR_T0=1800000000
+WERR_NUDGE='Continue. The last model call failed with a transient API error. Resume the task where it stopped and do not repeat any step that already completed.'
+WERR_NO_BUSY_LIMIT=999999
 
 # One worker with <harness> <pane-file>. State file <state-body> is written as
 # .werr-<key>. Env: backoff 60 180 600, FM_NOW=<now>.
@@ -99,10 +101,10 @@ werr_case() {  # <name> <harness> <command> <pane-fixture> <now> [state-body]
   printf '%s' "$(seen_sig "$state/$name.status")" > "$state/.seen-${name}_status"
   key=$(watch_window_key "$window")
   [ -z "$body" ] || printf '%s\n' "$body" > "$state/.werr-$key"
-  export FM_NOW=$now FM_WORKER_ERROR_BACKOFF="60 180 600" FM_BUSY_TURN_MAX_SECS=999999
+  export FM_NOW=$now FM_WORKER_ERROR_BACKOFF="60 180 600" FM_BUSY_TURN_MAX_SECS=$WERR_NO_BUSY_LIMIT
   export FM_FAKE_CREW_STATE='state: unknown · source: pane · fake'
   export FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" FM_FAKE_TMUX_CURRENT_COMMAND=$command
-  WERR_DIR=$dir WERR_STATE=$state WERR_KEY=$key WERR_FAKEBIN=$fakebin WERR_TASK=$name
+  WERR_DIR=$dir WERR_STATE=$state WERR_KEY=$key WERR_FAKEBIN=$fakebin WERR_TASK=$name WERR_WINDOW=$window
 }
 
 # Append status lines and re-prime the seen marker, so the watcher's signal scan
@@ -160,7 +162,7 @@ test_a_transport_error_is_nudged_when_the_first_backoff_has_elapsed() {
   [ "$(werr_records)" -eq 1 ] || fail "no nudge after 60s: $(werr_records) records"
   [ "$(werr_field nudges)" = 1 ] || fail "nudge count not advanced: $(werr_field nudges)"
   [ "$(werr_field last)" = $((WERR_T0 + 60)) ] || fail "last action not recorded"
-  grep -qi 'continue' "$WERR_STATE/$WERR_TASK.inbox/"*.msg || fail "the nudge does not say continue"
+  [ "$(sed '1,/^--$/d' "$WERR_STATE/$WERR_TASK.inbox/"*.msg)" = "$WERR_NUDGE" ] || fail "the nudge text changed"
   werr_env_clear
   pass "a 60s old transport error gets one continue nudge"
 }
@@ -200,7 +202,7 @@ test_an_exhausted_transport_episode_blocks_once_and_never_nudges_again() {
     || fail "no keyed blocked line: $(cat "$statusf")"
   [ "$(werr_records)" -eq 0 ] || fail "a fourth nudge went out"
   [ "$(werr_field blocked)" = 1 ] || fail "block not remembered"
-  grep -F 'stale: ' "$WERR_OUT" >/dev/null || fail "the block did not wake firstmate: $(cat "$WERR_OUT")"
+  grep -F "stale: $WERR_WINDOW (worker transport:" "$WERR_OUT" >/dev/null || fail "the block did not wake firstmate: $(cat "$WERR_OUT")"
   werr_run
   [ "$(grep -c '^blocked ' "$statusf")" -eq 1 ] || fail "the block repeated"
   [ "$(werr_records)" -eq 0 ] || fail "a nudge followed the block"

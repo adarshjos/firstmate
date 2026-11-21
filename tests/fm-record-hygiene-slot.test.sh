@@ -9,27 +9,25 @@ TEARDOWN="$ROOT/bin/fm-teardown.sh"
 TMP_ROOT=$(fm_test_tmproot fm-record-hygiene-slot)
 
 make_case() {  # <name>
-  local dir=$TMP_ROOT/$1
-  mkdir -p "$dir/home/state" "$dir/home/data" "$dir/home/config" \
-    "$dir/fakebin" "$dir/project" "$dir/pool/1"
-  git init -q "$dir/project"
-  git -C "$dir/project" -c user.name=test -c user.email=test@example.invalid \
-    commit --allow-empty -qm pool-fixture
+  local dir=$TMP_ROOT/$1 fakebin
+  mkdir -p "$dir/home/state" "$dir/home/data" "$dir/home/config" "$dir/pool/1"
+  fakebin=$(fm_fakebin "$dir")
+  fm_git_init_commit "$dir/project"
   git -C "$dir/project" worktree add -q --detach "$dir/pool/1/project"
   ln -s "pool/1/project" "$dir/worktree"
   printf '{"worktrees":[{"name":"1","path":"%s"}]}\n' \
     "$dir/pool/1/project" > "$dir/pool/treehouse-state.json"
   : > "$dir/worktree/sentinel"
   : > "$dir/runtime.log"
-  cat > "$dir/fakebin/tmux" <<'SH'
+  cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
 printf 'tmux' >> "${FM_RUNTIME_LOG:?}"
 printf ' <%s>' "$@" >> "${FM_RUNTIME_LOG:?}"
 printf '\n' >> "${FM_RUNTIME_LOG:?}"
 exit 0
 SH
-  sed 's/^printf .tmux./printf '"'"'treehouse'"'"'/' "$dir/fakebin/tmux" > "$dir/fakebin/treehouse"
-  chmod +x "$dir/fakebin/tmux" "$dir/fakebin/treehouse"
+  sed 's/^printf .tmux./printf '"'"'treehouse'"'"'/' "$fakebin/tmux" > "$fakebin/treehouse"
+  chmod +x "$fakebin/tmux" "$fakebin/treehouse"
   printf '%s\n' "$dir"
 }
 
@@ -92,28 +90,25 @@ test_claim_holder_keeps_its_record_and_sibling_retires() {
 
 test_unproved_slot_retires_nothing() {
   local dir rc
-
-  dir=$(make_case claim-absent)
+  dir=$(make_case claim-unproved)
   write_record "$dir" task-x
   write_record "$dir" task-y
-  rc=0
-  retire "$dir" task-x 2> /dev/null || rc=$?
-  [ "$rc" -ne 0 ] || fail "a slot with no claim retired a sibling record"
-  assert_present "$dir/home/state/task-y.meta" "no claim: the sibling record was retired anyway"
 
   claim_slot "$dir" task-z
   rc=0
-  retire "$dir" task-x 2> /dev/null || rc=$?
+  retire "$dir" task-x 2> "$dir/stderr" || rc=$?
   [ "$rc" -ne 0 ] || fail "a claim naming a third task retired a sibling record"
+  assert_not_contains "$(cat "$dir/stderr")" "retired to" "third-task claim: the library reported a retirement"
   assert_present "$dir/home/state/task-y.meta" "third-task claim: the sibling record was retired anyway"
   assert_present "$dir/home/state/task-x.meta" "third-task claim: the holder record was retired"
 
   printf 'garbage\n' > "$dir/pool/1/.fm-slot-owner"
   rc=0
-  retire "$dir" task-x 2> /dev/null || rc=$?
+  retire "$dir" task-x 2> "$dir/stderr" || rc=$?
   [ "$rc" -ne 0 ] || fail "an unreadable claim retired a sibling record"
+  assert_not_contains "$(cat "$dir/stderr")" "retired to" "unreadable claim: the library reported a retirement"
   assert_present "$dir/home/state/task-y.meta" "unreadable claim: the sibling record was retired anyway"
-  pass "record hygiene: a missing, foreign, or unreadable claim retires nothing"
+  pass "record hygiene: a foreign or unreadable claim retires nothing"
 }
 
 test_secondmate_sibling_is_never_retired() {
@@ -125,8 +120,9 @@ test_secondmate_sibling_is_never_retired() {
     "window=firstmate:fm-mate-y" "endpoint_task_id=mate-y" \
     "home=$dir/worktree" "project=$dir/project" "kind=secondmate"
   claim_slot "$dir" task-x
-  retire "$dir" task-x 2> /dev/null || rc=$?
+  retire "$dir" task-x 2> "$dir/stderr" || rc=$?
   [ "$rc" -ne 0 ] || fail "a secondmate home record was retired as a duplicate slot record"
+  assert_not_contains "$(cat "$dir/stderr")" "retired to" "the library reported retiring a secondmate record"
   assert_present "$dir/home/state/mate-y.meta" "the secondmate record was moved"
   pass "record hygiene: a secondmate record naming the slot is never retired"
 }
@@ -189,9 +185,10 @@ test_teardown_keeps_refusing_a_sibling_in_another_home() {
   pass "fm-teardown: a sibling record in another home is never retired"
 }
 
-test_claim_holder_keeps_its_record_and_sibling_retires
-test_unproved_slot_retires_nothing
-test_secondmate_sibling_is_never_retired
-test_teardown_of_claim_holder_retires_sibling_then_returns_slot
-test_teardown_without_claim_still_refuses_duplicate
-test_teardown_keeps_refusing_a_sibling_in_another_home
+fm_test_run \
+  test_claim_holder_keeps_its_record_and_sibling_retires \
+  test_unproved_slot_retires_nothing \
+  test_secondmate_sibling_is_never_retired \
+  test_teardown_of_claim_holder_retires_sibling_then_returns_slot \
+  test_teardown_without_claim_still_refuses_duplicate \
+  test_teardown_keeps_refusing_a_sibling_in_another_home

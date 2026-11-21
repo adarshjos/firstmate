@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # Behavior tests for the unknown-but-alive stale bound's progress probe
-# (bin/fm-watch.sh unknown_alive_progressing). The probe judges age from an
-# injected clock (FM_NOW) and never sets a file time, so these cases write
-# every fixture file once and move only FM_NOW.
+# (bin/fm-watch.sh unknown_alive_progressing), judged from an injected clock (FM_NOW).
 set -u
 
 # shellcheck source=tests/watch-triage-helpers.sh

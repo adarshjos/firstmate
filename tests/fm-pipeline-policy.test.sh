@@ -101,6 +101,16 @@ test_risk_paths_are_optional() {
     "$(variant no-risk-paths 'del(.review.high_risk_paths, .review.safety_paths)')"
 }
 
+test_bad_blind_refuses() {
+  refuses "non-boolean blind refuses" \
+    "$(variant bad-blind '.stages.council.blind = "yes"')" "stage council: blind must be true or false"
+}
+
+test_bad_ready_line_refuses() {
+  refuses "non-list ready_line refuses" \
+    "$(variant bad-ready-line '.review.ready_line = "simplifier"')" "review.ready_line"
+}
+
 test_bad_backoff_refuses() {
   refuses "negative backoff_secs refuses" \
     "$(variant bad-backoff '.retry.transport.backoff_secs = [60, -1]')" "backoff_secs"
@@ -121,18 +131,20 @@ test_legacy_file_passes() {
 }
 
 test_default_file_follows_config_override() {
-  local conf out
+  local conf out rc
   conf="$TMP_ROOT/conf"
   mkdir -p "$conf"
-  cp "$FIXTURE" "$conf/crew-dispatch.json"
-  out=$(FM_CONFIG_OVERRIDE="$conf" bash "$TOOL" validate 2>&1) || fail "default file not read: $out"
+  jq '.stages.council.roles += ["ghost"]' "$FIXTURE" > "$conf/crew-dispatch.json"
+  out=$(FM_CONFIG_OVERRIDE="$conf" bash "$TOOL" validate 2>&1) && rc=0 || rc=$?
+  [ "$rc" -eq 2 ] || fail "the overridden default file was not read, got exit $rc: $out"
+  assert_contains "$out" ghost "the refusal should name the broken key of the overridden file"
   pass "validate without --file reads config/crew-dispatch.json"
 }
 
 test_query_role() {
   local out
   out=$(bash "$TOOL" query role architect-b --file "$FIXTURE") || fail "query role failed"
-  [ "$(printf '%s' "$out" | jq -r .model)" = "gpt-6.1-sol" ] || fail "query role wrong model: $out"
+  [ "$(printf '%s' "$out" | jq -r .model)" = "claude-fable-5-2" ] || fail "query role wrong model: $out"
   pass "query role prints the role profile"
 }
 
@@ -158,8 +170,9 @@ test_query_sections() {
     out=$(bash "$TOOL" query "$section" --file "$FIXTURE") || fail "query $section failed"
     printf '%s' "$out" | jq -e . > /dev/null || fail "query $section is not JSON: $out"
   done
-  [ "$(bash "$TOOL" query review --file "$FIXTURE" | jq -r .pr_agent_max_rounds)" = "3" ] || fail "query review wrong rounds"
-  [ "$(bash "$TOOL" query review --file "$FIXTURE" | jq -r '.safety_paths | join(",")')" = "bin/,.agents/skills/" ] || fail "query review wrong safety_paths"
+  out=$(bash "$TOOL" query review --file "$FIXTURE") || fail "query review failed"
+  [ "$(printf '%s' "$out" | jq -r .pr_agent_max_rounds)" = "3" ] || fail "query review wrong rounds"
+  [ "$(printf '%s' "$out" | jq -r '.safety_paths | join(",")')" = "bin/,.agents/skills/" ] || fail "query review wrong safety_paths"
   pass "query review and retry print their sections"
 }
 
@@ -203,6 +216,8 @@ fm_test_run \
   test_bad_risk_paths_refuse \
   test_bad_test_map_refuses \
   test_risk_paths_are_optional \
+  test_bad_blind_refuses \
+  test_bad_ready_line_refuses \
   test_bad_backoff_refuses \
   test_malformed_json_refuses \
   test_missing_file_refuses \

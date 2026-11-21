@@ -887,6 +887,7 @@ test_head_bind_non_fast_forward_is_changed() {
   local new
   head_bind_fixture hb-nonff
   git -C "$HB_REPO" checkout -q -b rewritten feature
+  # --date: the amend must change the commit even inside the same second
   git -C "$HB_REPO" commit -q --amend --no-edit --date '2020-01-01T00:00:00Z'
   new=$(git -C "$HB_REPO" rev-parse HEAD)
   git -C "$HB_REPO" checkout -q main

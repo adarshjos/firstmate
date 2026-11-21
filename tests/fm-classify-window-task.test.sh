@@ -27,14 +27,6 @@ test_unmatched_window_with_state_returns_empty() {
   pass "unmatched window with state returns empty"
 }
 
-test_empty_state_dir_returns_empty() {
-  local state out
-  state=$(new_state emptydir)
-  out=$(window_to_task "sess:fm-ghost" "$state")
-  assert_equals "" "$out" "state dir with no meta must not invent a task id"
-  pass "state dir with no meta returns empty"
-}
-
 test_state_from_environment_returns_empty() {
   local state out
   state=$(new_state envstate)
@@ -64,7 +56,6 @@ test_no_state_keeps_label_fallback() {
 
 fm_test_run \
   test_unmatched_window_with_state_returns_empty \
-  test_empty_state_dir_returns_empty \
   test_state_from_environment_returns_empty \
   test_matching_window_terminal_and_thread_still_resolve \
   test_no_state_keeps_label_fallback

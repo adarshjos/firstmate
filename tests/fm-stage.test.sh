@@ -6,7 +6,6 @@
 # are fakes through the FM_TEST_SEAM-gated FM_STAGE_SPAWN_BIN and FM_STAGE_BRIEF_BIN
 # seams (the real fm-brief.sh takes seconds per lane; one case runs it), and
 # blind.sh is a fake at the home's default data/blind-merge/blind.sh.
-# No test sets a file time: "done" is a status line, never an age.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -105,6 +104,17 @@ finish_child() {  # <child-id> [no-report]
   printf '# Report from %s\nBody of %s.\n' "$1" "$1" > "$HOME_DIR/data/$1/report.md"
 }
 
+# assert_spawn_flags <child-id> <flag value>...: the spawn call for <child-id>
+# carries each flag with its value, in any order.
+assert_spawn_flags() {
+  local id=$1 line pair
+  shift
+  line=$(grep "^$id " "$HOME_DIR/spawn.log") || fail "no spawn call for $id"
+  for pair in "$@"; do
+    assert_contains " $line " " $pair " "$id spawn lacks $pair: $line"
+  done
+}
+
 log_lines() {  # <log-file>
   if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi
 }
@@ -120,9 +130,10 @@ test_fanout_spawns_each_required_role_with_the_stage_record() {
 par-architect-b
 par-doc-specialist" "$OUT" "fanout should print the child ids, required roles only"
   assert_equals 3 "$(spawn_count)" "one spawn per required role"
-  assert_grep "par-architect-a $HOME_DIR/project --scout --harness claude --model claude-opus-5-5 --effort high --role architect-a --stage council --parent par --pipeline-mode full --attempt 1 --input-digest sha256:" \
-    "$HOME_DIR/spawn.log" "architect-a spawn should carry its profile and stage record"
-  assert_grep "--harness claude --model gpt-6.1-sol --effort high --role architect-b" "$HOME_DIR/spawn.log" "architect-b profile"
+  assert_spawn_flags par-architect-a --scout "--harness claude" "--model claude-opus-5-5" "--effort high" \
+    "--role architect-a" "--stage council" "--parent par" "--pipeline-mode full" "--attempt 1"
+  assert_grep "--input-digest sha256:" "$HOME_DIR/spawn.log" "every spawn should carry the shared input digest"
+  assert_spawn_flags par-architect-b "--harness claude" "--model claude-fable-5-2" "--effort high" "--role architect-b"
   assert_no_grep "debugger" "$HOME_DIR/spawn.log" "an optional role is off by default"
   local digests
   digests=$(sed 's/.*--input-digest //' "$HOME_DIR/spawn.log" | sort -u | wc -l | tr -d ' ')
@@ -148,23 +159,13 @@ test_fanout_writes_one_filled_brief_and_dispatch_record_per_lane() {
   pass "fanout writes one filled brief per lane and no dispatch record"
 }
 
-test_fanout_with_adds_an_optional_role_and_refuses_unknown() {
+test_fanout_with_adds_an_optional_role() {
   new_case fanout-with
   fanout par council --with debugger
   expect_code 0 "$RC" "an optional role should be accepted: $ERR"
   assert_equals 4 "$(spawn_count)" "the optional role adds one lane"
-  assert_grep "--role debugger" "$HOME_DIR/spawn.log" "debugger spawn"
-  assert_grep "--effort xhigh" "$HOME_DIR/spawn.log" "debugger effort from the profile"
-  new_case fanout-with-bad
-  fanout par council --with ghost
-  expect_code 2 "$RC" "a role the stage does not list as optional should be refused"
-  assert_contains "$ERR" "ghost" "refusal should name the role"
-  assert_equals 0 "$(spawn_count)" "a refused fanout spawns nothing"
-  new_case fanout-with-required
-  fanout par council --with architect-a
-  expect_code 2 "$RC" "a required role is not optional"
-  assert_equals 0 "$(spawn_count)" "nothing spawned"
-  pass "fanout --with takes only the stage's optional roles"
+  assert_spawn_flags par-debugger "--role debugger" "--effort xhigh"
+  pass "fanout --with adds the stage's optional role with its profile"
 }
 
 test_fanout_with_a_repeated_role_counts_the_lane_once() {
@@ -233,14 +234,24 @@ test_fanout_refuses_bad_input() {
   assert_contains "$ERR" "nowhere" "refusal should name the stage"
   stage fanout par council --project "$HOME_DIR/project"
   expect_code 2 "$RC" "a missing --question should be refused"
+  assert_contains "$ERR" "--question must name a readable file" "refusal should name --question"
   stage fanout par council --project "$HOME_DIR/project" --question "$HOME_DIR/absent.md"
   expect_code 2 "$RC" "an unreadable question should be refused"
+  assert_contains "$ERR" "--question must name a readable file" "refusal should name --question"
   stage fanout 'bad/parent' council --project "$HOME_DIR/project" --question "$HOME_DIR/question.md"
   expect_code 2 "$RC" "a parent id with a slash should be refused"
+  assert_contains "$ERR" "parent 'bad/parent'" "refusal should name the parent"
   stage fanout par council --project "$HOME_DIR/project" --question "$HOME_DIR/question.md" --attempt 0
   expect_code 2 "$RC" "attempt 0 should be refused"
+  assert_contains "$ERR" "--attempt must be a positive integer" "refusal should name --attempt"
+  fanout par council --with ghost
+  expect_code 2 "$RC" "a role the stage does not list as optional should be refused"
+  assert_contains "$ERR" "role 'ghost'" "refusal should name the role"
+  fanout par council --with architect-a
+  expect_code 2 "$RC" "a required role is not optional"
+  assert_contains "$ERR" "role 'architect-a' is not an optional role" "refusal should name the role"
   assert_equals 0 "$(spawn_count)" "refusals spawn nothing"
-  pass "fanout refuses an unknown stage, a bad parent, a missing question and a bad attempt"
+  pass "fanout refuses an unknown stage, a bad parent, a missing question, a bad attempt and a non-optional --with role"
 }
 
 test_fanout_refuses_a_changed_question_for_the_same_attempt() {
@@ -402,8 +413,7 @@ test_attempt_two_uses_its_own_lanes_and_directory() {
 par-architect-b-a2
 par-doc-specialist-a2" "$OUT" "attempt 2 ids carry an -a2 suffix"
   assert_equals 6 "$(spawn_count)" "attempt 2 spawns its own lanes"
-  assert_grep "par-architect-a-a2 $HOME_DIR/project --scout --harness claude --model claude-opus-5-5 --effort high --role architect-a --stage council --parent par --pipeline-mode full --attempt 2 " \
-    "$HOME_DIR/spawn.log" "attempt 2 spawn carries --attempt 2"
+  assert_spawn_flags par-architect-a-a2 --scout "--role architect-a" "--parent par" "--attempt 2"
   finish_child par-architect-a-a2
   finish_child par-architect-b-a2
   finish_child par-doc-specialist-a2
@@ -419,7 +429,7 @@ par-doc-specialist-a2" "$OUT" "attempt 2 ids carry an -a2 suffix"
 fm_test_run \
   test_fanout_spawns_each_required_role_with_the_stage_record \
   test_fanout_writes_one_filled_brief_and_dispatch_record_per_lane \
-  test_fanout_with_adds_an_optional_role_and_refuses_unknown \
+  test_fanout_with_adds_an_optional_role \
   test_fanout_with_a_repeated_role_counts_the_lane_once \
   test_fanout_resume_accepts_the_same_optional_roles_in_another_order \
   test_fanout_rerun_is_a_no_op \

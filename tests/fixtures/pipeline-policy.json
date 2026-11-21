@@ -22,7 +22,7 @@
     },
     "architect-b": {
       "harness": "claude",
-      "model": "gpt-6.1-sol",
+      "model": "claude-fable-5-2",
       "effort": "high",
       "toolset": "research"
     },
