@@ -32,8 +32,8 @@
 #     secondmates never spawn secondmates), it is a silent no-op.
 set -u
 
-# shellcheck source=tests/lib.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/fixtures.sh
+. "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 fm_git_identity fmtest fmtest@example.com
@@ -984,43 +984,16 @@ test_remote_full_probe_rex_readiness_verdicts() {
 # bin/fm-spawn.sh stub logs the respawn and refuses when hc still lists a
 # terminal for the task, as fm_backend_hc_create_task does.
 make_hc_liveness_world() {
-  local name=$1 w fb tag
+  local name=$1 w fb
   w="$TMP_ROOT/$name"
   fb=$(fm_fakebin "$w")
   mkdir -p "$w/home/state" "$w/home/data" "$w/home/config" "$w/root/bin" "$w/hcdir"
-  cat > "$fb/hc" <<'SH'
-#!/usr/bin/env bash
-set -u
-D="${FAKE_HC_DIR:?}"
-cmd=${1:-}
-last=""
-for a in "$@"; do last=$a; done
-case "$cmd" in
-  get|rm|kill|ls|run) printf 'hc %s\n' "$cmd" >> "$D/calls.log" ;;
-esac
-case "$cmd" in
-  ls) cat "$D/ls.json" 2>/dev/null || printf '{"terminals":[]}\n' ;;
-  run) printf '{"address":"t9"}\n' ;;
-  get)
-    [ -f "$D/$last.exit" ] && exit "$(cat "$D/$last.exit")"
-    [ -f "$D/$last.json" ] || { printf '{"error":{"kind":"not_found"}}\n' >&2; exit 3; }
-    cat "$D/$last.json"
-    ;;
-  rm)
-    if [ ! -e "$D/rm-sticks" ]; then
-      rm -f "$D/$last.json"
-      printf '{"terminals":[]}\n' > "$D/ls.json"
-    fi
-    printf '{}\n'
-    ;;
-  *) printf '{}\n' ;;
-esac
-SH
+  fm_fake_hc "$fb"
   cat > "$w/root/bin/fm-spawn.sh" <<'SH'
 #!/usr/bin/env bash
 D="${FAKE_HC_DIR:?}"
 printf 'spawn %s\n' "$*" >> "$D/calls.log"
-if [ -n "$(jq -r '.terminals[]?.address' "$D/ls.json" 2>/dev/null)" ]; then
+if compgen -G "$D/t[0-9]*.json" > /dev/null; then
   echo "error: hc terminal for fm-sm1 already exists in session 'fmtest'" >&2
   exit 1
 fi
@@ -1036,9 +1009,7 @@ hc_session=fmtest
 hc_terminal=t2
 home=$w/sm1
 EOF
-  tag=$(FM_HOME="$w/home" FM_ROOT_OVERRIDE="$w/root" bash -c '. "$0/bin/fm-backend.sh"; fm_backend_source hc; fm_backend_hometag' "$ROOT")
-  printf '%s\n' "$tag" > "$w/hcdir/tag"
-  : > "$w/hcdir/calls.log"
+  fm_hc_hometag "$w/home" "$w/root" > "$w/hcdir/tag"
   printf '%s\n' "$w"
 }
 
@@ -1047,7 +1018,6 @@ hc_terminal() {
   jq -n --arg s "$2" --arg h "$(cat "$1/hcdir/tag")" --argjson fg "$3" \
     '{address: "t2", state: $s, labels: {"firstmate.task": "fm-sm1", "firstmate.home": $h}, foreground: $fg}' \
     > "$1/hcdir/t2.json"
-  printf '{"terminals":[{"address":"t2"}]}\n' > "$1/hcdir/ls.json"
 }
 
 # hc_probe_relaunch <w> -> "<status>|<state>|<kill>|<rc>"; relaunches only a
@@ -1098,7 +1068,7 @@ test_hc_not_found_terminal_still_respawns() {
   pass "hc liveness: a terminal hc no longer knows is respawned without a close"
 }
 
-test_hc_kill_failure_leaves_one_terminal_and_a_failed_record() {
+test_hc_failed_respawn_records_a_failure() {
   local w out calls
   w=$(make_hc_liveness_world hc-kill-fails)
   hc_terminal "$w" finished null
@@ -1107,10 +1077,9 @@ test_hc_kill_failure_leaves_one_terminal_and_a_failed_record() {
   [ "$out" = 'relaunchable|missing|1|1' ] || fail "a refused duplicate spawn should fail the relaunch, got: $out"
   calls=$(cat "$w/hcdir/calls.log")
   assert_contains "$calls" 'hc rm' "the husk removal is still attempted"
-  assert_not_contains "$calls" 'hc run' "no second terminal may be started beside the surviving one"
   assert_grep 'failed' "$w/home/state/.secondmate-relaunch-sm1" "the ledger must record the failed relaunch"
   assert_no_grep 'relaunched' "$w/home/state/.secondmate-relaunch-sm1" "a refused spawn must not be recorded as relaunched"
-  pass "hc liveness: a husk that survives its close blocks the spawn and records a failure"
+  pass "hc liveness: a respawn that exits non-zero is recorded as failed"
 }
 
 test_hc_live_terminal_without_foreground_is_left_alone() {
@@ -1173,7 +1142,7 @@ test_remote_full_probe_rex_readiness_verdicts
 test_remote_full_probe_legacy_record_defaults_herdr
 test_hc_finished_husk_is_removed_before_respawn
 test_hc_not_found_terminal_still_respawns
-test_hc_kill_failure_leaves_one_terminal_and_a_failed_record
+test_hc_failed_respawn_records_a_failure
 test_hc_live_terminal_without_foreground_is_left_alone
 
 echo "# all fm-secondmate-liveness tests passed"

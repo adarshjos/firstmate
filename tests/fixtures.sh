@@ -346,6 +346,74 @@ SH
   chmod +x "$fakebin/$name"
 }
 
+# fm_fake_hc <fakebin>
+# Drops a stateful hc stub at <fakebin>/hc. It keeps one terminal per
+# $FAKE_HC_DIR/<address>.json (get answers it, not_found exit 3 when absent;
+# <address>.exit forces an exit code, `rm` deletes the file unless rm-sticks
+# exists, ls lists the files) and logs one `hc <cmd> [last-arg]` line per call
+# to $FAKE_HC_DIR/calls.log. A suite that needs `send` to do something writes
+# an executable $FAKE_HC_DIR/send, which receives hc's own arguments.
+fm_fake_hc() {
+  local fakebin=$1
+  cat > "$fakebin/hc" <<'SH'
+#!/usr/bin/env bash
+set -u
+D="${FAKE_HC_DIR:?}"
+cmd=${1:-}
+last=""
+for a in "$@"; do last=$a; done
+{ printf 'hc %s' "$cmd"; [ "$#" -le 1 ] || printf ' %s' "$last"; printf '\n'; } >> "$D/calls.log"
+case "$cmd" in
+  --version) printf 'hc 0.1.18\n' ;;
+  server) printf '{"live":0}\n' ;;
+  connect)
+    IFS= read -r _req || true
+    printf '{"jsonrpc":"2.0","id":1,"result":{"generation":1}}\n'
+    ;;
+  schema)
+    jq -n '
+      ["hello","server.status","terminal.run","terminal.list","terminal.get","terminal.kill","terminal.rm","terminal.send","terminal.keys","terminal.interrupt","events.subscribe"]
+      | map({name: ., errors: (if . == "terminal.send"
+          then (["not_found","blocked","finished","unavailable","status_mismatch"] | map({code: -32000, data: {kind: .}}))
+          else [] end)})
+      | {openrpc: "1.3.2", methods: .}'
+    ;;
+  get)
+    [ ! -f "$D/$last.exit" ] || exit "$(cat "$D/$last.exit")"
+    [ -f "$D/$last.json" ] || { printf '{"error":{"kind":"not_found"}}\n' >&2; exit 3; }
+    cat "$D/$last.json"
+    ;;
+  ls)
+    printf '{"terminals":['
+    sep=
+    for f in "$D"/t[0-9]*.json; do
+      [ -e "$f" ] || continue
+      printf '%s{"address":"%s"}' "$sep" "$(basename "$f" .json)"
+      sep=,
+    done
+    printf ']}\n'
+    ;;
+  run) printf '{"address":"t9"}\n' ;;
+  rm)
+    [ -e "$D/rm-sticks" ] || rm -f "$D/$last.json"
+    printf '{}\n'
+    ;;
+  send)
+    if [ -x "$D/send" ]; then exec "$D/send" "$@"; fi
+    printf '{}\n'
+    ;;
+  read) printf 'screen\n' ;;
+  *) printf '{}\n' ;;
+esac
+SH
+  chmod +x "$fakebin/hc"
+}
+
+# fm_hc_hometag <home> [root]: the home tag hc terminals carry for <home>.
+fm_hc_hometag() {
+  FM_HOME=$1 FM_ROOT_OVERRIDE=${2:-} bash -c '. "$0/bin/fm-backend.sh"; fm_backend_source hc; fm_backend_hometag' "$ROOT"
+}
+
 # fm_test_fake_sleep_noop <fakebin>
 fm_test_fake_sleep_noop() {
   local fakebin=$1

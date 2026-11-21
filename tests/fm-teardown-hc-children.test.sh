@@ -4,46 +4,22 @@
 # secondmate children are all created from the mate's home.
 set -u
 
+# shellcheck source=tests/fixtures.sh
+. "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 # shellcheck source=tests/secondmate-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/secondmate-helpers.sh"
 
 TEARDOWN="$ROOT/bin/fm-teardown.sh"
 TMP_ROOT=$(fm_test_tmproot fm-teardown-hc-children)
 
-# `get` answers from <dir>/<address>.json (not_found, exit 3, when absent),
-# `rm` deletes that file, and every call is logged one line per invocation.
 make_case() {  # <name> -> echoes the case dir
   local dir="$TMP_ROOT/$1"
   mkdir -p "$dir/home/state" "$dir/home/data" "$dir/home/config" \
     "$dir/mate/state" "$dir/mate/data" "$dir/mate/config" \
-    "$dir/fakebin" "$dir/hc" "$dir/project"
+    "$dir/hc" "$dir/project"
   git init -q "$dir/project"
-  : > "$dir/hc/log"
-  cat > "$dir/fakebin/hc" <<'SH'
-#!/usr/bin/env bash
-set -u
-D="${FAKE_HC_DIR:?}"
-printf '%s' "${1:-}" >> "$D/log"
-last=""
-for a in "$@"; do last=$a; done
-[ "$#" -le 1 ] || printf ' %s' "$last" >> "$D/log"
-printf '\n' >> "$D/log"
-case "${1:-}" in
-  --version) printf 'hc 0.1.14\n' ;;
-  get)
-    [ -f "$D/$last.json" ] || { printf '{"error":{"kind":"not_found"}}\n' >&2; exit 3; }
-    cat "$D/$last.json"
-    ;;
-  rm) rm -f "$D/$last.json"; printf '{}\n' ;;
-  *) printf '{}\n' ;;
-esac
-SH
-  chmod +x "$dir/fakebin/hc"
+  fm_fake_hc "$(fm_fakebin "$dir")"
   printf '%s\n' "$dir"
-}
-
-hometag_for() {  # <home> <root>
-  FM_HOME=$1 FM_ROOT=$2 bash -c '. "'"$ROOT"'/bin/fm-backend.sh"; fm_backend_source hc; fm_backend_hometag'
 }
 
 write_terminal() {  # <dir> <address> <task-label> <home-tag>
@@ -65,8 +41,8 @@ seed_case() {
   local dir=$1 mate_id=$2 ship_id=$3 sm_id=$4 ship_tag=$5 sm_tag=$6 main_tag mate_tag
   seed_secondmate_home_marker "$dir/mate" "$mate_id"
   seed_secondmate_home_marker "$dir/grand" "$sm_id"
-  main_tag=$(hometag_for "$dir/home" "$ROOT")
-  mate_tag=$(hometag_for "$dir/mate" "$dir/mate")
+  main_tag=$(fm_hc_hometag "$dir/home" "$ROOT")
+  mate_tag=$(fm_hc_hometag "$dir/mate" "$dir/mate")
   write_hc_meta "$dir/home/state/$mate_id.meta" "$mate_id" t1 \
     "worktree=$dir/mate" "project=$dir/mate" "home=$dir/mate" \
     "kind=secondmate" "mode=secondmate" "yolo=off" "projects=alpha"
@@ -92,11 +68,11 @@ test_forced_retirement_closes_hc_children_as_the_mate() {
   dir=$(make_case closes-children)
   seed_case "$dir" mate-task ship-child sm-child "" ""
   run_forced_retirement "$dir" mate-task || rc=$?
-  log=$(cat "$dir/hc/log")
+  log=$(cat "$dir/hc/calls.log")
   assert_no_grep "does not carry this task's labels" "$dir/err" \
     "an hc child created from the mate's home was refused as foreign: $(cat "$dir/err")"
-  assert_contains "$log" "rm t2" "the ship child's hc terminal was not removed: $(cut -c1-300 "$dir/err")"
-  assert_contains "$log" "rm t3" "the secondmate child's hc terminal was not removed"
+  assert_contains "$log" "hc rm t2" "the ship child's hc terminal was not removed"
+  assert_contains "$log" "hc rm t3" "the secondmate child's hc terminal was not removed"
   assert_absent "$dir/hc/t2.json" "the ship child's hc terminal survived"
   assert_absent "$dir/hc/t3.json" "the secondmate child's hc terminal survived"
   expect_code 0 "$rc" "forced retirement should complete: $(cat "$dir/err")"
@@ -121,5 +97,6 @@ test_forced_retirement_still_refuses_a_child_of_another_home() {
   pass "fm-teardown: forced retirement still refuses an hc child that carries another home's tag"
 }
 
-test_forced_retirement_closes_hc_children_as_the_mate
-test_forced_retirement_still_refuses_a_child_of_another_home
+fm_test_run \
+  test_forced_retirement_closes_hc_children_as_the_mate \
+  test_forced_retirement_still_refuses_a_child_of_another_home
