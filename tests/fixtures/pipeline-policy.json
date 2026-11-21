@@ -66,20 +66,9 @@
     "required": ["simplifier", "pr-agent", "pi-review"],
     "pr_agent_max_rounds": 3,
     "skip_file": "pr-agent-responses.md",
-  "high_risk_paths": [
-    "bin/",
-    "AGENTS.md"
-  ],
-  "test_map": {
-    "bin/fm-spawn.sh": [
-      "tests/fm-spawn.test.sh"
-    ],
-    "docs/": []
-  },
-  "safety_paths": [
-    "bin/",
-    ".agents/skills/"
-  ],
+    "high_risk_paths": ["bin/", "AGENTS.md"],
+    "test_map": {"bin/fm-spawn.sh": ["tests/fm-spawn.test.sh"], "docs/": []},
+    "safety_paths": ["bin/", ".agents/skills/"],
     "ready_line": ["simplifier", "PR-Agent <n> rounds"]
   },
   "retry": {

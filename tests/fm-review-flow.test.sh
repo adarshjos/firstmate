@@ -75,6 +75,17 @@ improve_with() {
   esac
 }
 
+improve_with_round() {  # <n> <text>
+  printf '# PR Code Suggestions\n\n%s\n' "$2" > "$FAKE_DIR/improve-$1.md"
+}
+
+commit_file() {  # <path> <content>
+  mkdir -p "$REPO/$(dirname "$1")"
+  printf '%s\n' "$2" > "$REPO/$1"
+  git -C "$REPO" add -A
+  git -C "$REPO" commit -qm "add $1"
+}
+
 simplify_done() { printf 'no changes\n' > "$FM_HOME/data/$ID/review-flow/simplify.done"; }
 
 # run_flow [flow args]: runs from the repo root; sets OUT and RC.
@@ -115,13 +126,6 @@ test_simplify_wait_option_polls() {
   expect_rc "marker arrives during --wait" 0
   [ "$(rec simplify .status)" = pass ] || fail "simplify should pass once the marker lands"
   pass "--wait polls for the marker"
-}
-
-commit_file() {  # <path> <content>
-  mkdir -p "$REPO/$(dirname "$1")"
-  printf '%s\n' "$2" > "$REPO/$1"
-  git -C "$REPO" add -A
-  git -C "$REPO" commit -qm "add $1"
 }
 
 test_failing_mapped_test_stops_the_flow() {
@@ -232,10 +236,6 @@ test_bin_finding_runs_round_two() {
   [ "$(count review)" = 2 ] || fail "round 2 should have run once, ran $(count review)"
   [ "$(rec pr-agent .rounds)" = 2 ] || fail "pr-agent record should say 2 rounds"
   pass "a bin/ finding requires a fix commit, then runs round 2"
-}
-
-improve_with_round() {  # <n> <text>
-  printf '# PR Code Suggestions\n\n%s\n' "$2" > "$FAKE_DIR/improve-$1.md"
 }
 
 test_policy_safety_path_runs_round_two() {

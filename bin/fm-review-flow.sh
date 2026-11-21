@@ -153,6 +153,10 @@ RERUN="$RERUN$(printf '%q %q' "$ID" "$BASE")"
 
 head_sha() { git rev-parse HEAD; }
 
+changed_paths() { git diff --name-only --no-renames "$BASE_REF"...HEAD; }
+
+bullet_list() { printf '%s\n' "$1" | sed 's/^/  - /'; }
+
 now() {
   local t=${FM_NOW:-}
   case "$t" in ''|*[!0-9]*) t=$(date +%s) ;; esac
@@ -208,9 +212,7 @@ HIGH_RISK_PATHS=''
 TEST_MAP=''
 
 load_policy() {
-  local file="$CONFIG/crew-dispatch.json" out rc extra
-  extra=''
-  HIGH_RISK_PATHS=''
+  local file="$CONFIG/crew-dispatch.json" out rc extra=''
   if [ -f "$file" ]; then
     out=$(bash "$POLICY_BIN" query review --file "$file" 2> "$FLOW_DIR/.policy.err") && rc=0 || rc=$?
     case "$rc" in
@@ -338,7 +340,7 @@ EOF
         ;;
     esac
   done <<EOF
-$(git diff --name-only --no-renames "$BASE_REF"...HEAD)
+$(changed_paths)
 EOF
 }
 
@@ -463,13 +465,13 @@ stage_pr_agent() {
     fi
     count=$(printf '%s\n' "$hits" | wc -l | tr -d ' ')
     if [ "$rounds" -ge "$MAX_ROUNDS" ]; then
-      printf 'Findings still open under a safety path:\n%s\n' "$(printf '%s\n' "$hits" | sed 's/^/  - /')"
+      printf 'Findings still open under a safety path:\n%s\n' "$(bullet_list "$hits")"
       write_record pr-agent pass "round cap reached (pr_agent_max_rounds=$MAX_ROUNDS) with $count safety-path findings open; fix or answer them in $TASK_DATA/pr-agent-responses.md" \
         "$(jq -n --argjson r "$rounds" --argjson c "$count" '{rounds: $r, safety_findings: $c}')"
       return 0
     fi
     reviewed=$(head_sha)
-    printf 'PR-Agent round %s found findings under a safety path:\n%s\n' "$rounds" "$(printf '%s\n' "$hits" | sed 's/^/  - /')"
+    printf 'PR-Agent round %s found findings under a safety path:\n%s\n' "$rounds" "$(bullet_list "$hits")"
     printf 'Findings text (full files: %s/pr-agent-review.md and pr-agent-improve.md):\n' "$TASK_DATA"
     review_finding_text | head -n 40
     write_record pr-agent waiting "round $rounds has $count safety-path findings; waiting for a fix commit" \
@@ -482,7 +484,7 @@ stage_pr_agent() {
 }
 
 stage_pi_review() {
-  local st changed path hit=0
+  local st path hit=0
   st=$(rec_get pi-review status)
   case "$st" in
     pass|skipped|skipped-gateway-down)
@@ -492,12 +494,11 @@ stage_pi_review() {
       fi
       ;;
   esac
-  changed=$(git diff --name-only --no-renames "$BASE_REF"...HEAD)
   while IFS= read -r path; do
     [ -n "$path" ] || continue
     if path_matches "$path" "$HIGH_RISK_PATHS"; then hit=1; break; fi
   done <<EOF
-$changed
+$(changed_paths)
 EOF
   if [ "$hit" -eq 0 ]; then
     write_record pi-review skipped "the diff touches no high-risk path"
@@ -520,10 +521,8 @@ stage_final() {
   pr_part="PR-Agent: $rounds round"
   [ "$rounds" -eq 1 ] || pr_part="${pr_part}s"
   [ "$pr_status" = pass ] || pr_part="$pr_part ($pr_status)"
-  case "$pi_status" in
-    pass) pi_part="Pi review: done" ;;
-    *) pi_part="Pi review: $pi_status" ;;
-  esac
+  pi_part="Pi review: $pi_status"
+  [ "$pi_status" != pass ] || pi_part="Pi review: done"
   line="simplifier: $(rec_get simplify detail); tests: targeted $(rec_get tests status), full $(rec_get full-tests status); $pr_part; $pi_part"
   write_record final pass "every stage finished" \
     "$(jq -n --arg l "$line" --argjson r "$rounds" '{ready_line: $l, rounds: $r}')"
