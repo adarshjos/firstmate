@@ -5,6 +5,7 @@
 # Usage:
 #   fm-pipeline-policy.sh validate [--file <path>]
 #   fm-pipeline-policy.sh query role <role> [--file <path>]
+#   fm-pipeline-policy.sh query toolset <role> [--file <path>]
 #   fm-pipeline-policy.sh query stage <stage> [--file <path>]
 #   fm-pipeline-policy.sh query review|retry [--file <path>]
 #
@@ -28,8 +29,9 @@
 # Mode stage names are not required to appear under `stages`: only some
 # stages run roles.
 #
-# query validates first, then prints the role profile or the named section as
-# compact JSON.
+# query validates first, then prints the role profile, the toolset entry for the
+# role's harness (bin/fm-spawn.sh applies it), or the named section as compact
+# JSON.
 #
 # Exit: 0 ok; 1 query names something the file does not define; 2 usage error
 # or a file that fails validation (problems print to stderr, one per line).
@@ -203,13 +205,16 @@ case "$sub" in
   query)
     [ -n "$pos1" ] || die_usage "query needs a kind"
     case "$pos1" in
-      role|stage) [ -n "$pos2" ] || die_usage "query $pos1 needs a name" ;;
+      role|toolset|stage) [ -n "$pos2" ] || die_usage "query $pos1 needs a name" ;;
       review|retry) [ -z "$pos2" ] || die_usage "query $pos1 takes no name" ;;
       *) die_usage "unknown query kind $pos1" ;;
     esac
     validate_file "$file" || exit 2
     case "$pos1" in
       role) query_json "$file" '.roles[$n] // empty' "role $pos2" --arg n "$pos2" ;;
+      toolset)
+        query_json "$file" '(.roles[$n] // empty) as $r | .toolsets[$r.toolset][$r.harness] // empty' "role $pos2" --arg n "$pos2"
+        ;;
       stage) query_json "$file" '.stages[$n] // empty' "stage $pos2" --arg n "$pos2" ;;
       *) query_json "$file" ".$pos1 // empty" "$pos1" ;;
     esac

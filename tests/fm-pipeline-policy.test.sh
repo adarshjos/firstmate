@@ -136,6 +136,15 @@ test_query_role() {
   pass "query role prints the role profile"
 }
 
+test_query_toolset() {
+  local out
+  out=$(bash "$TOOL" query toolset architect-a --file "$FIXTURE") || fail "query toolset failed"
+  [ "$(printf '%s' "$out" | jq -r '.disallowed[0]')" = "Agent" ] || fail "query toolset wrong entry: $out"
+  out=$(bash "$TOOL" query toolset scout --file "$FIXTURE") || fail "query toolset scout failed"
+  [ "$(printf '%s' "$out" | jq -r .tools)" = "read,grep,find,ls" ] || fail "query toolset scout wrong entry: $out"
+  pass "query toolset prints the entry for the role's harness"
+}
+
 test_query_stage() {
   local out
   out=$(bash "$TOOL" query stage council --file "$FIXTURE") || fail "query stage failed"
@@ -200,6 +209,7 @@ fm_test_run \
   test_legacy_file_passes \
   test_default_file_follows_config_override \
   test_query_role \
+  test_query_toolset \
   test_query_stage \
   test_query_sections \
   test_query_unknown_name_exits_one \
