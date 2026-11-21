@@ -100,7 +100,7 @@
 #              (fm_control_backend_relaunch_supported).
 #              On hc only a crewmate or scout whose terminal already holds an
 #              idle shell relaunches, and it runs no `exit`; docs/agent-control.md
-#              lists the refusals (fm_control_relaunch_agent_state).
+#              lists the refusals.
 #              --note is required for a ship or scout, whose replacement
 #              inherits the local copy but none of the conversation; a
 #              secondmate reconciles its own home's records at startup, so its
@@ -1261,7 +1261,7 @@ do_relaunch() {
   if [ "$BACKEND" = hc ]; then
     [ "$KIND" != secondmate ] \
       || die "task $ID is a secondmate on the hc backend, which has no relaunch for secondmates; a secondmate's recovery is owned by the secondmate respawn path"
-    state=$(fm_control_relaunch_agent_state hc "$T")
+    state=$(fm_backend_agent_state hc "$T")
     [ "$state" = dead ] \
       || die "task $ID's hc terminal reads '$state'; an hc relaunch needs a terminal positively proven to hold no agent (an idle shell with a readable process scan), so it refuses a live, unreadable, finished, or missing one rather than risk two agents on one worktree"
   fi

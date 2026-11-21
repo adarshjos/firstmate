@@ -570,37 +570,31 @@ EOF
   # of the same foreground process group, which is what tmux reads too. A shell
   # wrapper waiting on the harness is such a launcher, so a shell is only dead
   # once its group holds no harness.
-  fm_backend_hc_group_has_agent "$pid" && { printf 'alive'; return 0; }
+  rc=0
+  fm_backend_hc_group_has_agent "$pid" || rc=$?
+  case "$rc" in
+    0) printf 'alive'; return 0 ;;
+    2) printf 'unreadable'; return 0 ;;
+  esac
   [ "$class" != shell ] || { printf 'dead'; return 0; }
   printf 'ambiguous'
 }
 
-# fm_backend_hc_group_scan_readable: whether <target>'s foreground process group
-# and the process table can both be read, so fm_backend_hc_group_has_agent's
-# "no harness" answer is a finding rather than a failed read.
-fm_backend_hc_group_scan_readable() {  # <target>
-  local json pid pgid
-  json=$(fm_backend_hc_get "$1") || return 1
-  pid=$(printf '%s' "$json" | jq -r '.foreground.pid // empty | tostring' 2>/dev/null)
-  case "$pid" in ''|*[!0123456789]*) return 1 ;; esac
-  pgid=$(LC_ALL=C ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
-  [ -n "$pgid" ] || return 1
-  [ -n "$(LC_ALL=C ps -A -o pid=,pgid=,comm= 2>/dev/null)" ]
-}
-
 # fm_backend_hc_group_has_agent: whether any other process in <pid>'s process
-# group classifies as a harness. Positive evidence only.
+# group classifies as a harness. 0 yes, 1 none, 2 the process table or the group
+# cannot be read, so "none" is not a finding.
 fm_backend_hc_group_has_agent() {  # <pid>
-  local pid=$1 pgid member mpgid comm args
-  case "$pid" in ''|*[!0123456789]*) return 1 ;; esac
-  pgid=$(LC_ALL=C ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ') || return 1
-  [ -n "$pgid" ] || return 1
+  local pid=$1 pgid member mpgid comm args table
+  case "$pid" in ''|*[!0123456789]*) return 2 ;; esac
+  pgid=$(LC_ALL=C ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+  table=$(LC_ALL=C ps -A -o pid=,pgid=,comm= 2>/dev/null)
+  [ -n "$pgid" ] && [ -n "$table" ] || return 2
   while read -r member mpgid comm; do
     [ "$mpgid" = "$pgid" ] && [ "$member" != "$pid" ] || continue
     args=$(LC_ALL=C ps -o args= -p "$member" 2>/dev/null) || continue
     [ "$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$member")" = agent ] && return 0
   done <<EOF
-$(LC_ALL=C ps -A -o pid=,pgid=,comm= 2>/dev/null)
+$table
 EOF
   return 1
 }

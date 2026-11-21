@@ -376,18 +376,6 @@ fm_control_backend_relaunch_state_verified() {  # <backend>
   fm_control_backend_state_verified "${1-}" || [ "${1-}" = hc ]
 }
 
-# fm_backend_agent_state for a relaunch gate. An unreadable process-group scan
-# makes hc report `dead` just like an empty group does, so hc `dead` stands only
-# while that scan is readable and otherwise reads `unreadable`.
-fm_control_relaunch_agent_state() {  # <backend> <target>
-  local backend=${1-} target=${2-} state
-  state=$(fm_backend_agent_state "$backend" "$target")
-  if [ "$backend" = hc ] && [ "$state" = dead ]; then
-    fm_backend_source hc && fm_backend_hc_group_scan_readable "$target" || state=unreadable
-  fi
-  printf '%s' "$state"
-}
-
 # Whether <backend> can stop an agent for `exit`. T3 Code cannot: it has no
 # composer for the harness exit command, and its Orchestrator V2 `/mcp` tools
 # offer no session stop, only a turn interrupt that leaves the thread idle and
