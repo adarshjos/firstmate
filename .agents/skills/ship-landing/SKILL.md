@@ -25,7 +25,7 @@ Land the ready local-only ships of one project one at a time.
 When two or more are ready, send "rebase onto main and report" to one worker only, land its new head as soon as the merge authority allows, and only then send the same message to the next; oldest ready first.
 A ship told to rebase while another ship is landing has to rebase again, and each new head needs a new approval, because `bin/fm-merge-local.sh` refuses a diverged branch and head-latching ties approval to one head.
 Before asking the captain to approve a landing, check that the ready head is still a fast-forward of local main; if main has moved, ask for the rebase first.
-Both landing scripts first run the optional `config/land-gate` gate (`--mode pr` for a PR) and refuse on a FAIL; the gate script's header owns the contract and the skip syntax.
+`bin/fm-merge-local.sh` and `bin/fm-pr-merge.sh` both first run the optional `config/land-gate` gate (`--mode pr` for a PR) and refuse on a FAIL; the gate script's header owns the contract and the skip syntax.
 For any custom `state/<id>.check.sh` you write yourself, keep it an ordinary single-link mode-`0700` file, print one line only when firstmate should wake, print nothing otherwise, finish before `FM_CHECK_TIMEOUT`, then bind its current bytes with `bin/fm-check-register.sh <id>` before the watcher may execute it.
 Retire a custom check only through `bin/fm-check-unregister.sh <id>` (or `bin/fm-teardown.sh` for a spawned task); never hand-compose an `rm` with `$STATE`/`$ID`.
 

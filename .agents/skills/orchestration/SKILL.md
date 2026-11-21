@@ -33,7 +33,7 @@ When a quick task touches shared interfaces or security, spans more than a handf
    When `config/crew-dispatch.json` defines the stage, `bin/fm-stage.sh fanout` spawns the lanes from one question and evidence pack.
 2. **Design.** One Opus agent merges both reports, grills the design, and checks external facts against docs.
    The merge agent receives the reports blinded: `bin/fm-stage.sh join` runs `data/blind-merge/blind.sh`, which renames them `report-A.md` and `report-B.md` in a seeded order and strips model names from headings and metadata.
-   Run the `--reveal` form from the `fm-stage.sh` header after the merge to write the mapping.
+   After the merge, run the `--reveal` form named in the `fm-stage.sh` header to write the mapping.
    The script is private home data; when it is absent, say so in the design report and let the merge agent receive the reports unblinded.
 3. **Lock.** Ask the captain's calls once, in plain words, with defaults.
    A design change after the lock goes back to stage 2.
