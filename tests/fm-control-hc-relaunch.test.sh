@@ -108,7 +108,7 @@ assert_untouched() {
   [ ! -s "$1/fake/sent" ] || fail "$3: nothing may be typed into the terminal"$'\n'"$(cat "$1/fake/sent")"
   assert_not_contains "$(cat "$1/fake/calls.log")" "hc run" "$3: no terminal may be created"
   [ "$(meta_sum "$1" "$2")" = "$(cat "$1/meta.sum")" ] || fail "$3: the task record must be unchanged"
-  [ "$(cat "$1/wt/WORK.txt")" = 'uncommitted work' ] || fail "$2: the worktree must be left as it was"
+  [ "$(cat "$1/wt/WORK.txt")" = 'uncommitted work' ] || fail "$3: the worktree must be left as it was"
 }
 
 test_idle_shell_is_adopted_and_relaunched_in_place() {

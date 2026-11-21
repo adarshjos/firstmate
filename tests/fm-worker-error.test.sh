@@ -85,7 +85,6 @@ test_the_signature_ignores_digits() {
 
 WERR_T0=1800000000
 WERR_NUDGE='Continue. The last model call failed with a transient API error. Resume the task where it stopped and do not repeat any step that already completed.'
-WERR_NO_BUSY_LIMIT=999999
 
 # One worker with <harness> <pane-file>. State file <state-body> is written as
 # .werr-<key>. Env: backoff 60 180 600, FM_NOW=<now>.
@@ -101,7 +100,7 @@ werr_case() {  # <name> <harness> <command> <pane-fixture> <now> [state-body]
   printf '%s' "$(seen_sig "$state/$name.status")" > "$state/.seen-${name}_status"
   key=$(watch_window_key "$window")
   [ -z "$body" ] || printf '%s\n' "$body" > "$state/.werr-$key"
-  export FM_NOW=$now FM_WORKER_ERROR_BACKOFF="60 180 600" FM_BUSY_TURN_MAX_SECS=$WERR_NO_BUSY_LIMIT
+  export FM_NOW=$now FM_WORKER_ERROR_BACKOFF="60 180 600" FM_BUSY_TURN_MAX_SECS=999999
   export FM_FAKE_CREW_STATE='state: unknown · source: pane · fake'
   export FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" FM_FAKE_TMUX_CURRENT_COMMAND=$command
   WERR_DIR=$dir WERR_STATE=$state WERR_KEY=$key WERR_FAKEBIN=$fakebin WERR_TASK=$name WERR_WINDOW=$window
