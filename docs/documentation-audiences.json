@@ -670,6 +670,86 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "tests/fixtures/worker-errors/claude.auth.expired.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/claude.auth.invalid.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/claude.none.healthy.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/claude.none.permission-text.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/claude.none.scrolled-off.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/claude.rate_limit.429.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/claude.server.internal.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/claude.server.overloaded.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/claude.transport.dns.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/claude.transport.lost.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/claude.transport.repeated.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/claude.transport.scrolled-repeated.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/claude.transport.single.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/codex.auth.401.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/codex.transport.stream.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/pi.auth.401.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/pi.none.permission-word.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/pi.permission_wait.bash.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/pi.server.503.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/worker-errors/pi.transport.connection.txt",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": ".agents/skills/agent-skill-trigger-index/SKILL.md",
       "audience": "agent-runtime"
     },

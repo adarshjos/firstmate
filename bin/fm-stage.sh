@@ -41,9 +41,6 @@
 # resolve the home like the other bin/ scripts. With FM_TEST_SEAM=1,
 # FM_STAGE_SPAWN_BIN and FM_STAGE_BRIEF_BIN replace bin/fm-spawn.sh and bin/fm-brief.sh.
 #
-# The stage.joined ledger event the design names is not written: that needs a
-# new event in bin/fm-fleet-ledger.sh and docs/fleet-ledger.md.
-#
 # Exit: 0 ok; 1 a lane could not be spawned or blinding failed; 2 usage error or
 # refused input; 3 join is waiting on lanes.
 
@@ -160,7 +157,7 @@ spawn_lane() {  # <role> <id>; uses fanout's variables
   spec="$DATA/$id/.stage-spec.$$"
   {
     printf 'You are the %s lane of the %s stage (attempt %s).\n' "$role" "$stage" "$attempt"
-    printf 'Answer the question above on your own. Other lanes answer the same question; never read their output.\n'
+    printf 'Answer the question above on your own. Other lanes answer the same question; work only from this brief and the evidence pack.\n'
     if [ -n "$evidence" ]; then
       printf '\nEvidence pack:\n'
       cat "$evidence"
