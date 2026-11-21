@@ -285,6 +285,7 @@ test_pi_launch_carries_the_tool_set() (
   cmd=$(launch)
   assert_contains "$cmd" " --no-extensions --tools 'read,grep' --no-skills --skill '$root/skills/tdd' -e '$root/exts/perm.ts' -e '$(cd "$root/state" && pwd -P)/$id.pi-ext.ts'" \
     "Pi flags, role extension, then the busy-state extension"
+  assert_absent "$CASE_HOME/state/home-summary.json" "FM_SPAWN_SKIP_HOME_SUMMARY=1 must skip the home summary refresh"
   pass "a pi role launch carries explicit extensions, tools and skills and keeps the busy-state extension"
 )
 

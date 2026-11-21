@@ -420,6 +420,8 @@
 #   Pi paths are absolute or relative to FM_HOME and must exist. Other
 #   harnesses record the toolset name only. A malformed entry or an unknown MCP
 #   server refuses before any task record exists.
+# FM_SPAWN_SKIP_HOME_SUMMARY=1 skips the detached home-summary refresh at both
+# call sites; tests/fixtures.sh sets it for every test spawn.
 # Batch dispatch: pass one or more `id=repo` pairs instead of a single <id> <project>, e.g.
 #     fm-spawn.sh fix-a-k3=projects/foo add-b-q7=projects/bar [--scout]
 #   Each pair re-execs this script in single-task mode, so the single path stays the only
@@ -1753,7 +1755,7 @@ spawn_remote_secondmate() {
   fm_lock_release "$remote_lock" || true
   fm_lock_release "$registry_lock" || true
   fm_lock_release "$SPAWN_TASK_LOCK" || true
-  "$SCRIPT_DIR/fm-home-summary-refresh.sh" --detached || true
+  [ -n "${FM_SPAWN_SKIP_HOME_SUMMARY:-}" ] || "$SCRIPT_DIR/fm-home-summary-refresh.sh" --detached || true
   if ! "$SCRIPT_DIR/fm-procevent-remote-reply.sh" arm "$id" >/dev/null; then
     echo "error: remote secondmate $id launched, but its reply source could not be armed; endpoint metadata is preserved" >&2
     return 1
@@ -8457,7 +8459,7 @@ if [ "$SPAWN_CONTROL_LOCK_HELD" = 1 ]; then
   SPAWN_CONTROL_LOCK_HELD=0
   fm_lock_release "$SPAWN_CONTROL_LOCK" || true
 fi
-"$SCRIPT_DIR/fm-home-summary-refresh.sh" --detached || true
+[ -n "${FM_SPAWN_SKIP_HOME_SUMMARY:-}" ] || "$SCRIPT_DIR/fm-home-summary-refresh.sh" --detached || true
 
 if [ "$T3CODE_LAUNCH_UNCONFIRMED" = 1 ]; then
   echo "error: the launch brief for $ID may already have been delivered to T3 thread $T: its outcome is unproven (a lost reply or a T3 error that can follow a commit). The task record is kept; inspect the thread in T3 Code, and if the brief is absent resend only the identical brief text, which reuses its request id within the hour" >&2
