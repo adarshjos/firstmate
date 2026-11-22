@@ -2489,8 +2489,8 @@ test_claude_secondmate_launch_omits_task_control_channel_authority() {
   launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_not_contains "$launch" "--append-system-prompt" \
     "persistent secondmate launch received a task-worker control-channel statement"
-  assert_not_contains "$launch" "--name" \
-    "persistent claude secondmate launch received a session name"
+  assert_contains "$launch" " --name '$id' " \
+    "persistent claude secondmate launch was not named after its task id"
   pass "a persistent claude secondmate keeps its supervisor contract without a task-worker authority overlay"
 }
 
