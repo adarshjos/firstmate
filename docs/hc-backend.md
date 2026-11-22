@@ -66,13 +66,19 @@ Two limits apply to auto-detection specifically:
 
 ## Task shape and metadata
 
-Each task is one hc terminal running the user's login shell in the project directory, started with `--no-parent --outlive-parent --no-notify` so it is independent of whichever hc terminal Firstmate itself runs in.
+Each task is one hc terminal running the user's login shell in the project directory, started with `--outlive-parent --no-notify`.
+Herdr.app nests a terminal under its parent, so the task gets `--parent <address>` of the terminal that launches it: the terminal Firstmate runs in for the primary home, and the secondmate's own terminal for a secondmate's workers.
+Firstmate reads that address from `HC_TERMINAL_ID` and uses it only when the terminal exists in the task's session and is this home's launcher, meaning the captain's own terminal for the primary home or `firstmate.task=fm-<id>` for secondmate `<id>`.
+When the address is missing, belongs to another home or core, or cannot be read, the task gets `--no-parent` and sits at the top level.
+`--outlive-parent` keeps a task running when its parent exits.
 The terminal carries these labels:
 
 | Label | Value | Purpose |
 | --- | --- | --- |
 | `firstmate.task` | `fm-<id>` | Task identity checked before input or close. |
 | `firstmate.home` | `<hometag>` from `bin/fm-backend-hometag-lib.sh` | Keeps two homes with the same task id apart. |
+| `firstmate.role` | `ship`, `scout`, or `secondmate` | Task kind, for grouping in Herdr.app. |
+| `firstmate.owner` | `main`, or the owning secondmate's id | The home that launched the task. |
 | `herdr.space` | `FM_HC_SPACE`, default `fm-<hometag>` | Groups a home's tasks in one Herdr.app space. |
 | `herdr.tab` | `<hometag>-fm-<id>` | One Herdr.app tab per task. |
 
@@ -97,7 +103,7 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Operation | hc command |
 | --- | --- |
 | Container ensure | `hc server status`, the `hello` generation handshake over `hc connect`, and the `hc schema` check |
-| Create task | `hc run --bg --no-parent --outlive-parent --no-notify --cwd <project> --label ...` |
+| Create task | `hc run --bg --parent <launcher> --outlive-parent --no-notify --cwd <project> --label ...` (`--no-parent` when the launcher is unknown) |
 | Capture | `hc read --lines <n>` |
 | Visible capture | `hc read --lines 0` |
 | Send a line and submit | `hc send` |

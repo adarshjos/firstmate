@@ -308,13 +308,31 @@ fm_backend_hc_container_ensure() {
   printf '%s' "$session"
 }
 
+# fm_backend_hc_launcher_parent: print the address of the terminal this
+# process runs in, so the Herdr.app tree can nest a new terminal under it, or
+# print nothing. Reads the ambient HC_TERMINAL_ID that fm_backend_hc_env_run
+# strips. Only a terminal that exists in <session> and is this home's own
+# launcher counts: the captain's unlabeled terminal for the primary home, or
+# the secondmate's own terminal (firstmate.task=fm-<owner>) for a secondmate
+# home. Any other terminal, including another home's, is not a parent.
+fm_backend_hc_launcher_parent() {  # <session> <owner>
+  local session=$1 owner=$2 addr=${HC_TERMINAL_ID:-} want='' json task
+  fm_backend_hc_address_valid "$addr" || return 0
+  [ "$owner" = main ] || want="fm-$owner"
+  json=$(fm_backend_hc_cli "$session" get --json "$addr" 2>/dev/null) || return 0
+  task=$(printf '%s' "$json" | jq -er '.labels["firstmate.task"] // ""' 2>/dev/null) || return 0
+  [ "$task" = "$want" ] && printf '%s' "$addr"
+  return 0
+}
+
 # fm_backend_hc_create_task: start a login shell terminal in <cwd> for
 # <window-label>, refusing a live duplicate in this home. Prints the address.
-# --no-parent and --outlive-parent keep the terminal independent of whichever
-# hc terminal firstmate itself runs in; --no-notify keeps hc from typing notes
-# into any parent.
+# --parent nests it under the launching terminal when that is known, else
+# --no-parent. --outlive-parent keeps it alive when that parent exits, and
+# --no-notify keeps hc from typing notes into the parent.
 fm_backend_hc_create_task() {  # <session> <window-label> <cwd> [kind]
   local session=$1 label=$2 cwd=$3 role=${4:-ship} home scoped dup out address owner=main
+  local -a parent
   home=$(fm_backend_hometag)
   # An empty tag would label the terminal herdr.space=fm- with no
   # firstmate.home, so no home could ever tell it from another's.
@@ -329,7 +347,10 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd> [kind]
     echo "error: hc terminal for $label already exists in session '$session'" >&2
     return 1
   fi
-  out=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
+  parent=(--no-parent)
+  address=$(fm_backend_hc_launcher_parent "$session" "$owner")
+  [ -z "$address" ] || parent=(--parent "$address")
+  out=$(fm_backend_hc_cli "$session" run --bg --json "${parent[@]}" --outlive-parent --no-notify \
     --cwd "$cwd" \
     --label "firstmate.task=$label" --label "firstmate.home=$home" \
     --label "firstmate.role=$role" --label "firstmate.owner=$owner" \

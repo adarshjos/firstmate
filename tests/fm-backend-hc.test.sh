@@ -89,11 +89,13 @@ setup_case() {  # <name> -> sets D, FB, HOMEDIR
 # hc_shell <script>: run <script> in bash with the adapter sourced against the
 # stub. FM_HC_BIN pins the stub so an inherited FM_HC_BIN or an installed
 # herdr-core never wins; CASE_HC_BIN overrides it for binary-resolution cases.
+# CASE_LAUNCHER is the launching terminal's HC_TERMINAL_ID, empty by default so
+# a test run inside an hc terminal never inherits the real one.
 # HOMETAG is exported so the script can build matching labels.
 hc_shell() {  # <script>
   FAKE_HC_DIR=$D PATH="$FB:$PATH" FM_HC_BIN=${CASE_HC_BIN:-$FB/hc} \
     FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR \
-    HC_SESSION=fmtest bash -c '
+    HC_SESSION=fmtest HC_TERMINAL_ID=${CASE_LAUNCHER:-} bash -c '
       . "'"$FM_TEST_ROOT"'/bin/fm-backend.sh"
       fm_backend_source hc || { echo "source failed" >&2; exit 90; }
       HOMETAG=$(fm_backend_hometag)
@@ -152,7 +154,7 @@ test_create_task_is_independent_labeled_and_refuses_duplicates() {
   assert_equals "$out" t9 "create_task prints the new address"
   tag=$(hometag_of)
   out=$(grep $'\x1frun\x1f' "$D/log")
-  for want in HC_SESSION=fmtest --no-parent --outlive-parent --no-notify $'--cwd\x1f/proj' \
+  for want in HC_SESSION=fmtest --outlive-parent --no-notify $'--cwd\x1f/proj' \
     "firstmate.task=fm-a1" "firstmate.home=$tag" "herdr.space=fm-$tag" "herdr.tab=$tag-fm-a1"; do
     assert_contains "$out" "$want" "hc run must carry $want"
   done
@@ -161,6 +163,71 @@ test_create_task_is_independent_labeled_and_refuses_duplicates() {
   expect_refused hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj'
   assert_not_contains "$(cat "$D/log")" $'\x1frun\x1f' "a live duplicate must not start a second terminal"
   pass "hc: create_task starts an independent labeled terminal and refuses a duplicate"
+}
+
+# run_args: the logged `hc run` line of the last create_task call.
+run_args() { grep $'\x1frun\x1f' "$D/log"; }
+
+# write_launcher <address> [task-label] [home]: a terminal the launcher could run in.
+write_launcher() {
+  jq -n --arg a "$1" --arg t "${2:-}" --arg h "${3:-}" '
+    {address: $a, state: "live", labels: (if $t == "" then {} else {"firstmate.task": $t, "firstmate.home": $h} end)}' \
+    > "$D/$1.json"
+}
+
+test_create_task_nests_under_the_launching_terminal() {
+  local out
+  setup_case parent-known
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  write_launcher t3
+  CASE_LAUNCHER=t3 hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj' >/dev/null
+  out=$(run_args)
+  assert_contains "$out" $'--parent\x1ft3\x1f' "a known launcher must become the parent"
+  assert_not_contains "$out" --no-parent "a parented terminal must not also say --no-parent"
+  assert_contains "$out" --outlive-parent "a child must outlive its parent"
+  assert_contains "$out" --no-notify "a child must not type notes into its parent"
+  pass "hc: create_task nests under the launching terminal and keeps --outlive-parent"
+}
+
+test_create_task_without_a_known_launcher_has_no_parent() {
+  local out
+  setup_case parent-unknown
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj' >/dev/null
+  out=$(run_args)
+  assert_contains "$out" --no-parent "no HC_TERMINAL_ID must give --no-parent"
+  assert_not_contains "$out" --parent$'\x1f' "no HC_TERMINAL_ID must not name a parent"
+  assert_contains "$out" --outlive-parent "--outlive-parent stays without a parent"
+  : > "$D/log"
+  CASE_LAUNCHER=t3 hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj' >/dev/null
+  assert_contains "$(run_args)" --no-parent "a launcher that is not in the session must give --no-parent"
+  write_launcher t3 fm-other "firstmate-deadbeef"
+  : > "$D/log"
+  CASE_LAUNCHER=t3 hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj' >/dev/null
+  assert_contains "$(run_args)" --no-parent "another home's terminal must never become the parent"
+  : > "$D/log"
+  CASE_LAUNCHER='t3;x' hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj' >/dev/null
+  assert_contains "$(run_args)" --no-parent "a malformed launcher address must give --no-parent"
+  pass "hc: create_task falls back to --no-parent when the launcher is unknown or foreign"
+}
+
+test_secondmate_workers_nest_under_the_secondmate_terminal() {
+  local out
+  setup_case parent-secondmate
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  printf 'edith\n' > "$HOMEDIR/.fm-secondmate-home"
+  write_launcher t4 fm-edith firstmate-deadbeef
+  write_launcher t5 fm-friday firstmate-deadbeef
+  write_launcher t6
+  CASE_LAUNCHER=t4 hc_shell 'fm_backend_hc_create_task fmtest fm-w1 /proj' >/dev/null
+  assert_contains "$(run_args)" $'--parent\x1ft4\x1f' "a secondmate's worker nests under that secondmate's terminal"
+  for other in t5 t6; do
+    : > "$D/log"
+    CASE_LAUNCHER=$other hc_shell 'fm_backend_hc_create_task fmtest fm-w1 /proj' >/dev/null
+    out=$(run_args)
+    assert_contains "$out" --no-parent "a secondmate home must not parent under terminal $other"
+  done
+  pass "hc: a secondmate's workers nest under its own terminal only"
 }
 
 test_control_interrupt_delivers_the_harness_keys() {
@@ -542,6 +609,9 @@ fm_test_run \
   test_hc_is_spawn_capable_and_needs_app_signals \
   test_required_tool_check_uses_the_adapter_resolver \
   test_create_task_is_independent_labeled_and_refuses_duplicates \
+  test_create_task_nests_under_the_launching_terminal \
+  test_create_task_without_a_known_launcher_has_no_parent \
+  test_secondmate_workers_nest_under_the_secondmate_terminal \
   test_control_interrupt_delivers_the_harness_keys \
   test_foreign_or_unlabeled_terminal_gets_no_input_and_no_close \
   test_invalid_session_never_reaches_hc \
