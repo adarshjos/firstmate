@@ -332,6 +332,7 @@ fm_backend_hc_launcher_parent() {  # <session> <owner>
 # --no-notify keeps hc from typing notes into the parent.
 fm_backend_hc_create_task() {  # <session> <window-label> <cwd> [kind]
   local session=$1 label=$2 cwd=$3 role=${4:-ship} home scoped dup out address owner=main
+  local launcher
   local -a parent
   home=$(fm_backend_hometag)
   # An empty tag would label the terminal herdr.space=fm- with no
@@ -347,9 +348,9 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd> [kind]
     echo "error: hc terminal for $label already exists in session '$session'" >&2
     return 1
   fi
+  launcher=$(fm_backend_hc_launcher_parent "$session" "$owner")
   parent=(--no-parent)
-  address=$(fm_backend_hc_launcher_parent "$session" "$owner")
-  [ -z "$address" ] || parent=(--parent "$address")
+  [ -z "$launcher" ] || parent=(--parent "$launcher")
   out=$(fm_backend_hc_cli "$session" run --bg --json "${parent[@]}" --outlive-parent --no-notify \
     --cwd "$cwd" \
     --label "firstmate.task=$label" --label "firstmate.home=$home" \
