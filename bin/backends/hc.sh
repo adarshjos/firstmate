@@ -313,12 +313,15 @@ fm_backend_hc_container_ensure() {
 # --no-parent and --outlive-parent keep the terminal independent of whichever
 # hc terminal firstmate itself runs in; --no-notify keeps hc from typing notes
 # into any parent.
-fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
-  local session=$1 label=$2 cwd=$3 home scoped dup out address
+fm_backend_hc_create_task() {  # <session> <window-label> <cwd> [kind]
+  local session=$1 label=$2 cwd=$3 role=${4:-ship} home scoped dup out address owner=main
   home=$(fm_backend_hometag)
   # An empty tag would label the terminal herdr.space=fm- with no
   # firstmate.home, so no home could ever tell it from another's.
   [ -n "$home" ] || { echo "error: refusing to create $label: this home's tag is empty" >&2; return 1; }
+  [ ! -f "$FM_HOME/$FM_BACKEND_HOMETAG_SECONDMATE_MARKER" ] ||
+    owner=$(tr -d '[:space:]' < "$FM_HOME/$FM_BACKEND_HOMETAG_SECONDMATE_MARKER" 2>/dev/null)
+  : "${owner:=main}"
   scoped=$(fm_backend_hc_scoped_label "$label")
   dup=$(fm_backend_hc_cli "$session" ls --json --label "firstmate.task=$label" --label "firstmate.home=$home" 2>/dev/null) \
     || { echo "error: 'hc ls' failed for session '$session'; cannot create $label" >&2; return 1; }
@@ -329,6 +332,7 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
   out=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
     --cwd "$cwd" \
     --label "firstmate.task=$label" --label "firstmate.home=$home" \
+    --label "firstmate.role=$role" --label "firstmate.owner=$owner" \
     --label "herdr.space=${FM_HC_SPACE:-fm-$home}" --label "herdr.tab=$scoped" 2>&1) \
     || { echo "error: hc run failed for $label: $out" >&2; return 1; }
   address=$(printf '%s' "$out" | jq -r '.address // empty' 2>/dev/null)
