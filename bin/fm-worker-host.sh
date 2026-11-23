@@ -341,10 +341,15 @@ cmd_wait() {
 [ "$#" -ge 1 ] || { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 VERB=$1
 shift
+case "$VERB" in
+  -h|--help|help) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  setup|doctor|sync-code|ensure-project|inbox-put|wait) ;;
+  *) die "unknown verb: $VERB" ;;
+esac
 HOME_DIR=$(home_dir)
 case "$VERB" in
   setup) cmd_setup "$@" ;;
-  doctor|sync-code|ensure-project|inbox-put|wait)
+  *)
     require_marker
     case "$VERB" in
       doctor) cmd_doctor "$@" ;;
@@ -354,6 +359,4 @@ case "$VERB" in
       wait) cmd_wait "$@" ;;
     esac
     ;;
-  -h|--help|help) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "unknown verb: $VERB" ;;
 esac
