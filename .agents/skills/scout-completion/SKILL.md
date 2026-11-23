@@ -11,7 +11,7 @@ metadata:
 A completed scout must leave a self-contained report before its scratch worktree can be discarded; read and relay its findings, record the report as the Done artifact, and re-evaluate the queue.
 A report may recommend implementation but does not authorize it.
 Before treating the investigation or any visual review as complete, load `captain-hold-lifecycle`; teardown enforces that shared completion gate.
-A scout's `done` line is the completion record that the fleet ledger and the brain read; a scout torn down without one reads as abandoned.
+A scout's `done` line is the completion record that the fleet ledger reads; a scout torn down without one reads as abandoned.
 When a scout stops on `needs-decision` so its captain calls can be registered, register them and attest the inventory, then tell the worker through its inbox to append its `done` line, and tear it down only after that line lands.
 Do the same after you append a `resolved` line that leaves the scout nothing more to do.
 A scout the captain stops or shelves is a discard, not a completion: do not wait for a `done` line, and discard it only on the captain's explicit word through the forced teardown that `bin/fm-teardown.sh` documents.

@@ -85,7 +85,7 @@ stage() {  # <subcommand and args...>; sets OUT and RC
   [ -z "${REAL_BRIEF:-}" ] || brief_bin="$ROOT/bin/fm-brief.sh"
   OUT=$(FM_HOME="$HOME_DIR" FM_STAGE_SPAWN_BIN="$HOME_DIR/fake-spawn" FAKE_LOG_DIR="$HOME_DIR" \
     FM_STAGE_BRIEF_BIN="$brief_bin" \
-    FM_BRAIN_DIGEST_TIMEOUT=1 bash "$TOOL" "$@" 2>"$HOME_DIR/stderr")
+    bash "$TOOL" "$@" 2>"$HOME_DIR/stderr")
   RC=$?
   ERR=$(cat "$HOME_DIR/stderr")
 }
