@@ -582,7 +582,7 @@ test_container_ensure_gates_the_schema() {
   out=$(FAKE_HC_SCHEMA_DROP_METHOD=terminal.interrupt hc_shell 'fm_backend_hc_container_ensure' 2>&1) \
     && fail "a schema without terminal.interrupt must be refused"
   assert_contains "$out" "method terminal.interrupt" "the refusal names the missing method"
-  assert_contains "$out" "0.1.14 through 0.1.18" "the refusal names the verified range"
+  assert_contains "$out" "0.1.14 through 0.1.22" "the refusal names the verified range"
   out=$(FAKE_HC_SCHEMA_DROP_KIND=blocked hc_shell 'fm_backend_hc_container_ensure' 2>&1) \
     && fail "a schema without the blocked error kind must be refused"
   assert_contains "$out" "error kind blocked" "the refusal names the missing error kind"

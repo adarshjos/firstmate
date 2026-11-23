@@ -3837,6 +3837,23 @@ FM_TEST_COMPLETE
 
 `tests/fm-backend-hc.test.sh` pins the blocked and error words, the blocked-key refusal (exit 9 for Enter, `y`, Down, and Tab; Escape and Ctrl+C pass), the interrupt outcome, the schema refusals (a missing method, a missing error kind, several gaps, a failing or unreadable `hc schema`), and the empty-home-tag refusal against a fake `hc`.
 
+### Re-verification on hc 0.1.22
+
+Measured on 2026-11-23 with `hc 0.1.22` on macOS.
+The flag and schema checks read a captured `hc <command> --help` and `hc schema` output; the lifecycle check ran in a private `bin/fm-hc-lab.sh` core.
+
+| Probe | Result |
+| --- | --- |
+| `hc schema \| jq '.methods \| length'` | 36 methods. Every name in `FM_BACKEND_HC_SCHEMA_METHODS` and every kind in `FM_BACKEND_HC_SCHEMA_ERROR_KINDS` is present, so the schema gate passes. |
+| `hc run --help` | Still lists `--bg`, `--json`, `--name`, `--label`, `--parent`, `--no-parent`, `--outlive-parent`, `--no-notify`, `--keep` and `--cwd`. None is renamed or removed. |
+| `hc get\|ls\|read\|send\|keys\|kill\|rm\|label\|keep\|interrupt\|wait --help` | Every flag the adapter passes (`--json`, `--label`, `--lines`, `--wait`, `--timeout`) is unchanged. |
+| Error kinds of `terminal.keys` and `terminal.interrupt` | Still no `blocked`, so the adapter's blocked-key refusal stays. `terminal.send` gained `cancelled`, which the adapter reads as `send-failed`. |
+| `terminal.keys` description | Now says the keys go "after ~3 s of quiet" and do not wait for an unsent draft; not measured against a live harness. |
+| `bash tests/fm-backend-hc-smoke.test.sh` in a lab session | All seven lifecycle checks passed (create, cwd, send, `send --wait`, busy state and interrupt, agent state, kill). |
+
+New 0.1.22 surfaces the adapter does not use: `hc run` templates and `--rm`, `hc wait --children|--output`, `hc events`, `hc exec`, `hc file`, `hc put`, `hc machine` and `hc update`.
+None closes a gap that a lab run showed, so none is adopted.
+
 ### Not verified
 
 - A spawn with a real harness rather than the stand-in.

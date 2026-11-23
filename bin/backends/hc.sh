@@ -64,7 +64,7 @@ FM_BACKEND_HC_MIN_VERSION=0.1.14
 # The newest release the adapter was exercised against. Versions between the
 # floor and this one are tested; a newer one is not refused, because the schema
 # gate below catches an API change that matters.
-FM_BACKEND_HC_TESTED_VERSION=0.1.18
+FM_BACKEND_HC_TESTED_VERSION=0.1.22
 
 # What the adapter needs from `hc schema` (OpenRPC): every method it calls, and
 # the error kinds it reads. hc 0.1.x has no stability promise or public

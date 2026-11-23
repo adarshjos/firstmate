@@ -12,7 +12,7 @@ This page owns operator setup and supported limits; the adapter header in `bin/b
 Prerequisites:
 
 - Herdr Core at version 0.1.14 or later, self-identifying as `hc x.y.z`, and a core speaking protocol generation 1.
-  The adapter is tested from 0.1.14 (the floor) through 0.1.18.
+  The adapter is tested from 0.1.14 (the floor) through 0.1.22.
   A newer version is not refused by number; the schema check below refuses one whose API no longer matches.
   The container check also reads `hc schema` and refuses a core that does not declare every method and error kind the adapter uses, naming each one it lacks.
   Binary resolution uses an executable `FM_HC_BIN` override first, then `herdr-core` on `PATH`, then the `hc` alias.
