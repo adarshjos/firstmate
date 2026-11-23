@@ -58,3 +58,30 @@ hc_test_safe_teardown() {  # <root> <session>
   hc_test_refuse_if_unsafe "$2" || return 1
   "$1/bin/fm-hc-lab.sh" teardown "$2"
 }
+
+# hc_test_refuse_if_unsafe_machine: 0 only when <session> is a lab-owned core
+# session AND <remote-session> is itself an fm-hclab- name. The machine's own
+# core must never be the VM's default session.
+hc_test_refuse_if_unsafe_machine() {  # <session> <remote-session>
+  local remote=${2:-}
+  hc_test_refuse_if_unsafe "${1:-}" || return 1
+  case "$remote" in
+    fm-hclab-*) : ;;
+    '') echo "hc safety guard: refusing - empty remote session name" >&2; return 1 ;;
+    *) echo "hc safety guard: refusing - remote session '$remote' is not an fm-hclab- lab session" >&2; return 1 ;;
+  esac
+  case "$remote" in
+    *[!a-zA-Z0-9_-]*)
+      echo "hc safety guard: refusing - remote session '$remote' has characters outside letters, digits, _ and -" >&2
+      return 1 ;;
+  esac
+  return 0
+}
+
+# hc_test_safe_machine_add: the ONLY sanctioned way for a test to add a
+# machine. Guards, then delegates to the helper, which adds the entry to the
+# lab core only and records the machine's default-session tripwire.
+hc_test_safe_machine_add() {  # <root> <session> <machine> <remote-session> <via>
+  hc_test_refuse_if_unsafe_machine "$2" "$4" || return 1
+  "$1/bin/fm-hc-lab.sh" machine-add "$2" "$3" "$4" "$5"
+}

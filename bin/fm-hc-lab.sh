@@ -9,6 +9,9 @@
 #   fm-hc-lab.sh run <session> <hc arguments...>
 #   fm-hc-lab.sh stop <session>
 #   fm-hc-lab.sh teardown <session>
+#   fm-hc-lab.sh machine-add <session> <machine> <remote-session> <via>
+#   fm-hc-lab.sh machine-check <session> <machine>
+#   fm-hc-lab.sh machine-remove <session> <machine>
 #
 # A core session is an isolated state/socket domain, so isolation here is an
 # owned directory holding scratch XDG_STATE_HOME / XDG_CONFIG_HOME /
@@ -23,9 +26,18 @@
 # without group/other write access; new roots are created mode 0700.
 # Provision creates its session directory exclusively, never adopting one.
 #
+# Machine support: machine-add registers a remote machine in the LAB core only
+# (hc keeps the machine list per core) with a remote session that must also
+# begin "fm-hclab-", so the machine runs its own separate core. It then records
+# the machine's `default` session terminal addresses (a read-only `hc ls`
+# through `hc exec --on`) as a second tripwire. machine-check compares that list
+# again and fails on any change. machine-remove stops only the recorded
+# fm-hclab-* remote session, checks the tripwire, and removes the machine
+# entry. Teardown runs machine-remove for every recorded machine first.
+#
 # The run command rejects caller-supplied --session/--socket flags, a leading
 # option before the hc subcommand, the `server` lifecycle subcommand (guarded
-# stop/teardown own it), and `connect` (raw protocol writes bypass the CLI
+# stop/teardown own it), `machine` (machine-add owns it), and `connect` (raw protocol writes bypass the CLI
 # guards).
 #
 # Provision snapshots the REAL user core state - the file inventory of
@@ -204,6 +216,118 @@ fm_hclab_check_tripwire() { # <session>
   }
 }
 
+fm_hclab_validate_machine() { # <machine>
+  local m=${1:-}
+  [[ "$m" =~ ^[a-z0-9][a-z0-9-]*$ ]] && return 0
+  fm_hclab_error "machine name must be lowercase letters, digits, or dashes: ${m:-<empty>}"
+  return 1
+}
+
+fm_hclab_machine_dir() { # <session>
+  printf '%s/machines' "$(fm_hclab_session_dir "$1")"
+}
+
+fm_hclab_machine_session_path() { # <session> <machine>
+  printf '%s/%s.session' "$(fm_hclab_machine_dir "$1")" "$2"
+}
+
+fm_hclab_machine_tripwire_path() { # <session> <machine>
+  printf '%s/%s.vm-default.txt' "$(fm_hclab_machine_dir "$1")" "$2"
+}
+
+fm_hclab_require_owned() { # <session> <action>
+  fm_hclab_validate_name "$1" || return 1
+  [ -f "$(fm_hclab_tripwire_path "$1")" ] || {
+    fm_hclab_error "missing fleet-state tripwire for '$1'; refusing $2"
+    return 1
+  }
+}
+
+# Read-only: sorted terminal addresses of the machine's own default session.
+fm_hclab_vm_default_list() { # <session> <machine>
+  local out
+  out=$(fm_hclab_cli "$1" exec --on "$2" --timeout 60 --env HC_SESSION=default -- hc ls --json) || return 1
+  printf '%s' "$out" | jq -c '[.. | objects | .id? // empty | select(type == "string")] | unique'
+}
+
+fm_hclab_machine_add() { # <session> <machine> <remote-session> <via>
+  local name=${1:-} machine=${2:-} remote=${3:-} via=${4:-} mdir snap
+  fm_hclab_require_owned "$name" "machine-add" || return 1
+  fm_hclab_validate_machine "$machine" || return 1
+  fm_hclab_validate_name "$remote" || return 1
+  [ -n "$via" ] || { fm_hclab_error "machine-add requires a --via command"; return 1; }
+  command -v jq >/dev/null 2>&1 || { fm_hclab_error "jq is required"; return 1; }
+  mdir=$(fm_hclab_machine_dir "$name")
+  mkdir -p "$mdir" || return 1
+  [ ! -e "$(fm_hclab_machine_session_path "$name" "$machine")" ] || {
+    fm_hclab_error "machine '$machine' is already recorded for '$name'"
+    return 1
+  }
+  fm_hclab_cli "$name" machine add --name "$machine" --session "$remote" --via "$via" >/dev/null || {
+    fm_hclab_error "could not add machine '$machine' to lab core '$name'"
+    return 1
+  }
+  printf '%s\n' "$remote" > "$(fm_hclab_machine_session_path "$name" "$machine")" || return 1
+  if ! snap=$(fm_hclab_vm_default_list "$name" "$machine") || [ -z "$snap" ]; then
+    fm_hclab_error "could not read the machine's default session terminals; removing machine '$machine'"
+    fm_hclab_cli "$name" machine rm "$machine" >/dev/null 2>&1 || true
+    rm -f "$(fm_hclab_machine_session_path "$name" "$machine")"
+    return 1
+  fi
+  printf '%s\n' "$snap" > "$(fm_hclab_machine_tripwire_path "$name" "$machine")" || return 1
+  printf 'machine %s added to lab core %s (remote session %s)\n' "$machine" "$name" "$remote" >&2
+}
+
+fm_hclab_machine_check() { # <session> <machine>
+  local name=${1:-} machine=${2:-} before after
+  fm_hclab_require_owned "$name" "machine-check" || return 1
+  fm_hclab_validate_machine "$machine" || return 1
+  [ -f "$(fm_hclab_machine_tripwire_path "$name" "$machine")" ] || {
+    fm_hclab_error "missing machine tripwire for '$machine'; refusing unverified check"
+    return 1
+  }
+  before=$(cat "$(fm_hclab_machine_tripwire_path "$name" "$machine")") || return 1
+  if ! after=$(fm_hclab_vm_default_list "$name" "$machine") || [ -z "$after" ]; then
+    fm_hclab_error "could not read the machine's default session terminals; refusing unverified check"
+    return 1
+  fi
+  [ "$before" = "$after" ] || {
+    fm_hclab_error "MACHINE TRIPWIRE FAILED: default session terminals on '$machine' changed during lab work"
+    fm_hclab_error "before: $before"
+    fm_hclab_error "after: $after"
+    return 1
+  }
+}
+
+fm_hclab_machine_remove() { # <session> <machine>
+  local name=${1:-} machine=${2:-} remote
+  fm_hclab_require_owned "$name" "machine-remove" || return 1
+  fm_hclab_validate_machine "$machine" || return 1
+  [ -f "$(fm_hclab_machine_session_path "$name" "$machine")" ] || {
+    fm_hclab_error "machine '$machine' is not recorded for '$name'"
+    return 1
+  }
+  remote=$(cat "$(fm_hclab_machine_session_path "$name" "$machine")") || return 1
+  fm_hclab_validate_name "$remote" || {
+    fm_hclab_error "recorded remote session is not a lab session; refusing remote stop"
+    return 1
+  }
+  fm_hclab_cli "$name" exec --on "$machine" --timeout 60 --env "HC_SESSION=$remote" -- hc server stop --json >/dev/null 2>&1 || true
+  fm_hclab_machine_check "$name" "$machine" || return 1
+  fm_hclab_cli "$name" machine rm "$machine" >/dev/null 2>&1 || true
+  rm -f "$(fm_hclab_machine_session_path "$name" "$machine")" "$(fm_hclab_machine_tripwire_path "$name" "$machine")"
+}
+
+fm_hclab_machines_remove_all() { # <session>
+  local name=$1 f m
+  for f in "$(fm_hclab_machine_dir "$name")"/*.session; do
+    [ -e "$f" ] || continue
+    m=${f##*/}
+    m=${m%.session}
+    fm_hclab_machine_remove "$name" "$m" || return 1
+  done
+}
+
 fm_hclab_provision() { # <session>
   local name=$1 dir bin attempt status
   fm_hclab_validate_name "$name" || return 1
@@ -260,6 +384,10 @@ fm_hclab_run() { # <session> <hc arguments...>
       ;;
     server)
       fm_hclab_error "run forbids server operations; use guarded stop or teardown"
+      return 1
+      ;;
+    machine)
+      fm_hclab_error "run forbids machine operations; use guarded machine-add"
       return 1
       ;;
     connect)
@@ -332,6 +460,7 @@ fm_hclab_teardown() { # <session>
     fm_hclab_error "missing fleet-state tripwire for '$name'; refusing destructive calls"
     return 1
   }
+  fm_hclab_machines_remove_all "$name" || return 1
   fm_hclab_cli "$name" server stop --json >/dev/null 2>&1 || true
   sleep 0.3
   # `server stop` closes the listener, but the session's `serve`/`hold`
@@ -389,7 +518,7 @@ fm_hclab_teardown() { # <session>
 cmd=${1:-}
 # All commands that can write or remove lab state share the root checks.
 case "$cmd" in
-  provision|run|stop|teardown)
+  provision|run|stop|teardown|machine-add|machine-check|machine-remove)
     fm_hclab_private_root "$(fm_hclab_root)" || exit 1
     fm_hclab_private_root "$(fm_hclab_sock_dir)" || exit 1
     ;;
@@ -411,9 +540,12 @@ case "$cmd" in
     fm_hclab_run "$@"
     ;;
   stop) fm_hclab_stop "${2:-}" ;;
+  machine-add) fm_hclab_machine_add "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
+  machine-check) fm_hclab_machine_check "${2:-}" "${3:-}" ;;
+  machine-remove) fm_hclab_machine_remove "${2:-}" "${3:-}" ;;
   teardown) fm_hclab_teardown "${2:-}" ;;
   *)
-    fm_hclab_error "unknown command: $cmd (use name, provision, socket, run, stop, or teardown)"
+    fm_hclab_error "unknown command: $cmd (use name, provision, socket, run, stop, teardown, machine-add, machine-check, or machine-remove)"
     exit 2
     ;;
 esac
