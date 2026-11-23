@@ -1955,6 +1955,7 @@ Choose the minimum additions for the authentication method actually in use:
 | Muse environment authentication | `META_API_KEY`, already present in the target tmux session environment; Firstmate's preflight requires the stored-login path on other backends. |
 | Git over SSH with an agent | `SSH_AUTH_SOCK`; add `GIT_SSH_COMMAND` only if the chosen transport requires that override. |
 | Git over SSH with a key file | No credential variable when normal SSH configuration selects the key; file permissions and any passphrase handling still apply. |
+| GitHub CLI (`gh`) login | None for a login in the default location, including the keychain; the floor keeps `HOME`. A custom `GH_CONFIG_DIR` or `XDG_CONFIG_HOME` needs that name listed, and a token in `GH_TOKEN` or `GITHUB_TOKEN` needs its name listed. Session start probes `gh` with a bound of `FM_GH_AUTH_TIMEOUT` seconds (default 60) and falls back to the offline `gh auth token` read, so a slow network alone no longer reports `NEEDS_GH_AUTH`. |
 | Git over HTTPS with a credential helper | Whatever the configured helper requires; a GitHub CLI helper using an environment token needs its selected `GH_TOKEN` or `GITHUB_TOKEN`. |
 
 ### Validation and security limits

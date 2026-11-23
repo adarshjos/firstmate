@@ -105,7 +105,7 @@
 #   .startup-network.lock     serializes publication, harvest acknowledgement,
 #                             and the wake decision; every wait on it is bounded.
 #
-# The whole stage is bounded by FM_STARTUP_NETWORK_TIMEOUT (default 120s), one
+# The whole stage is bounded by FM_STARTUP_NETWORK_TIMEOUT (default 300s, capped at 900s), one
 # aggregate deadline covering both the inactive-outcome scan and network sweeps
 # plus every lock the worker waits on before them.
 # Publication and delivery are bounded the same way by FM_SESSION_START_TIMEOUT.
@@ -170,14 +170,16 @@ age_of() {  # <epoch> - seconds since, or empty when unreadable
 }
 
 stage_budget() {
-  local budget=${FM_STARTUP_NETWORK_TIMEOUT:-120}
-  case "$budget" in ''|*[!0-9]*|0) budget=120 ;; esac
+  local budget=${FM_STARTUP_NETWORK_TIMEOUT:-300}
+  case "$budget" in ''|*[!0-9]*|0) budget=300 ;; esac
+  [ "$budget" -le 900 ] || budget=900
   printf '%s' "$budget"
 }
 
 delivery_budget() {
-  local budget=${FM_SESSION_START_TIMEOUT:-120}
-  case "$budget" in ''|*[!0-9]*|0) budget=120 ;; esac
+  local budget=${FM_SESSION_START_TIMEOUT:-300}
+  case "$budget" in ''|*[!0-9]*|0) budget=300 ;; esac
+  [ "$budget" -le 900 ] || budget=900
   printf '%s' "$budget"
 }
 

@@ -146,7 +146,9 @@ Some digest work remains local but unbounded:
 - Tool version probes.
 - The backlog listing.
 
-So the whole digest still runs as one bounded child, default 120s via `FM_SESSION_START_TIMEOUT`.
+So the whole digest still runs as one bounded child, default 300s (hard cap 900s) via `FM_SESSION_START_TIMEOUT`.
+The deferred network stage uses `FM_STARTUP_NETWORK_TIMEOUT` (default 300s, cap 900s), the clone refresh `FM_FLEET_SYNC_BOOTSTRAP_TIMEOUT` (default 60s floor, cap 600s), and each `gh` auth probe `FM_GH_AUTH_TIMEOUT` (default 60s, cap 600s).
+Raise them in the environment of a heavily loaded machine.
 
 Each per-task endpoint liveness read runs serially in its own crash-isolated child, bounded by `FM_SESSION_START_ENDPOINT_TIMEOUT` (default 10s; a non-numeric or zero value falls back to the default).
 So a read that hangs or dies becomes that task's own `endpoint: error` line and the digest continues.

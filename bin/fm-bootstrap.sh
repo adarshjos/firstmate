@@ -90,9 +90,9 @@
 #          Fleet sync fetches, fast-forwards safe default-branch states, reports
 #          recovered and STUCK clone drift, and prunes gone local branches; it is
 #          bounded by FM_FLEET_SYNC_BOOTSTRAP_TIMEOUT when it is a non-empty
-#          numeric override, while non-numeric values fall back to 20s.
+#          numeric override (capped at 600s), while non-numeric values fall back to 60s.
 #          When the override is unset or blank, the timeout is
-#          max(20, 5 + 3 * origin-backed project clone count). A timed-out
+#          max(60, 5 + 3 * origin-backed project clone count), capped at 600s. A timed-out
 #          refresh relays any completed fm-fleet-sync.sh output before the
 #          aggregate timeout skip line with timeout and elapsed seconds.
 #          Set FM_FLEET_PRUNE=0 to skip branch pruning during that refresh.
@@ -327,15 +327,16 @@ fleet_sync_bootstrap_timeout() {
   local count timeout
   if [ -n "${FM_FLEET_SYNC_BOOTSTRAP_TIMEOUT:-}" ]; then
     case "$FM_FLEET_SYNC_BOOTSTRAP_TIMEOUT" in
-      *[!0-9]*) echo 20 ;;
-      *) echo "$FM_FLEET_SYNC_BOOTSTRAP_TIMEOUT" ;;
+      '' | *[!0-9]*) echo 60 ;;
+      *) [ "$FM_FLEET_SYNC_BOOTSTRAP_TIMEOUT" -le 600 ] 2>/dev/null && echo "$FM_FLEET_SYNC_BOOTSTRAP_TIMEOUT" || echo 600 ;;
     esac
     return 0
   fi
 
   count=$(fleet_sync_origin_backed_project_count)
   timeout=$((5 + (3 * count)))
-  [ "$timeout" -ge 20 ] || timeout=20
+  [ "$timeout" -ge 60 ] || timeout=60
+  [ "$timeout" -le 600 ] || timeout=600
   echo "$timeout"
 }
 
@@ -1754,6 +1755,18 @@ detect_home_summary_publication() {
   fi
 }
 
+# `gh auth status` validates tokens over the network, so a loaded machine can
+# fail or hang it with valid credentials. The bounded online check is tried
+# first; the offline `gh auth token` read is the fallback, so only a missing
+# credential reports NEEDS_GH_AUTH. FM_GH_AUTH_TIMEOUT bounds each probe (60s).
+gh_auth_ok() {
+  local budget=${FM_GH_AUTH_TIMEOUT:-60}
+  case "$budget" in '' | *[!0-9]* | 0) budget=60 ;; esac
+  [ "$budget" -le 600 ] || budget=600
+  fm_run_timed "$budget" gh auth status >/dev/null 2>&1 && return 0
+  fm_run_timed "$budget" gh auth token >/dev/null 2>&1
+}
+
 # The order below is the order the diagnostics have always printed in, so a
 # `skip` run is the same output with the network lines removed rather than a
 # reshuffle. `gh auth status` sits between the two local blocks because that is
@@ -1770,7 +1783,7 @@ detect_home_summary_publication() {
 local_phase && detect_local_tools
 if network_phase; then
   __fm_timing_stamp=$(fm_timing_now_ms)
-  gh auth status >/dev/null 2>&1 || echo "NEEDS_GH_AUTH"
+  gh_auth_ok || echo "NEEDS_GH_AUTH"
   fm_timing_record phase gh-auth "$__fm_timing_stamp"
 fi
 local_phase && detect_local_config

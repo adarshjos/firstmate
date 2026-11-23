@@ -1044,7 +1044,7 @@ test_fleet_sync_timeout_scales_with_origin_backed_project_count() {
   home="$case_dir/home"
   mkdir -p "$home/config"
   printf '%s\n' manual > "$home/config/backlog-backend"
-  add_origin_backed_projects "$home" 18
+  add_origin_backed_projects "$home" 20
   add_no_origin_projects "$home" 3
   fakebin=$(make_fake_toolchain "$case_dir")
   fake_root=$(make_fake_fleet_sync_root "$case_dir")
@@ -1052,7 +1052,7 @@ test_fleet_sync_timeout_scales_with_origin_backed_project_count() {
   out=$(run_bootstrap_timeout_case "$home" "$fake_root" "$fakebin")
 
   assert_contains "$out" $'FLEET_SYNC: alpha: synced\nFLEET_SYNC: beta: skipped: no origin remote' "bootstrap timeout should relay partial fleet-sync output first"
-  assert_timeout_report "$out" 59
+  assert_timeout_report "$out" 65
   pass "bootstrap computes a fleet-size-aware default timeout and preserves partial fleet-sync output"
 }
 
@@ -1068,8 +1068,8 @@ test_fleet_sync_timeout_floor_preserves_small_fleets() {
 
   out=$(run_bootstrap_timeout_case "$home" "$fake_root" "$fakebin")
 
-  assert_timeout_report "$out" 20
-  pass "bootstrap keeps the quick 20s default for small fleets"
+  assert_timeout_report "$out" 60
+  pass "bootstrap keeps the 60s floor for small fleets"
 }
 
 test_fleet_sync_timeout_explicit_override_wins() {
@@ -1078,14 +1078,14 @@ test_fleet_sync_timeout_explicit_override_wins() {
   home="$case_dir/home"
   mkdir -p "$home/config"
   printf '%s\n' manual > "$home/config/backlog-backend"
-  add_origin_backed_projects "$home" 18
+  add_origin_backed_projects "$home" 20
   fakebin=$(make_fake_toolchain "$case_dir")
   fake_root=$(make_fake_fleet_sync_root "$case_dir")
 
   out=$(run_bootstrap_timeout_case "$home" "$fake_root" "$fakebin" 7)
 
   assert_timeout_report "$out" 7
-  assert_not_contains "$out" "timeout=59s" "explicit override should not be replaced by the computed timeout"
+  assert_not_contains "$out" "timeout=65s" "explicit override should not be replaced by the computed timeout"
   pass "bootstrap preserves FM_FLEET_SYNC_BOOTSTRAP_TIMEOUT as an explicit override"
 }
 
@@ -1095,14 +1095,14 @@ test_fleet_sync_timeout_empty_override_uses_default() {
   home="$case_dir/home"
   mkdir -p "$home/config"
   printf '%s\n' manual > "$home/config/backlog-backend"
-  add_origin_backed_projects "$home" 18
+  add_origin_backed_projects "$home" 20
   fakebin=$(make_fake_toolchain "$case_dir")
   fake_root=$(make_fake_fleet_sync_root "$case_dir")
 
   out=$(run_bootstrap_timeout_case "$home" "$fake_root" "$fakebin" "")
 
-  assert_timeout_report "$out" 59
-  assert_not_contains "$out" "timeout=20s" "blank timeout env should not force the legacy floor on a large fleet"
+  assert_timeout_report "$out" 65
+  assert_not_contains "$out" "timeout=60s" "blank timeout env should not force the legacy floor on a large fleet"
   pass "bootstrap treats a blank timeout override as unset"
 }
 
@@ -1122,7 +1122,7 @@ test_fleet_sync_timeout_is_computed_before_launch() {
 
   [ ! -s "$git_record" ] || fail "fleet sync launched before timeout scan finished: $(tr '\n' ';' < "$git_record")"
   assert_contains "$out" $'FLEET_SYNC: alpha: synced\nFLEET_SYNC: beta: skipped: no origin remote' "launch-order case should relay partial fleet-sync output before reporting its timeout"
-  assert_timeout_report "$out" 20
+  assert_timeout_report "$out" 60
   pass "bootstrap computes the timeout before launching fleet sync"
 }
 
@@ -1204,6 +1204,33 @@ test_routine_bootstrap_contract_runs_under_system_bash() {
   [ -z "$out" ] || fail "routine bootstrap contract should be silent under /bin/bash, got: $out"
   pass "bootstrap routine contract runs under system /bin/bash"
 }
+
+test_gh_auth_probe_falls_back_to_offline_token() {
+  local case_dir fakebin out
+  case_dir="$TMP_ROOT/gh-auth-offline"
+  mkdir -p "$case_dir/home/config"
+  printf '%s\n' manual > "$case_dir/home/config/backlog-backend"
+  fakebin=$(make_fake_toolchain "$case_dir")
+  cat > "$fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+[ "$1 $2" = "auth token" ] && exit 0
+exit 1
+SH
+  chmod +x "$fakebin/gh"
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 FM_BOOTSTRAP_NETWORK=only "$ROOT/bin/fm-bootstrap.sh")
+  assert_not_contains "$out" "NEEDS_GH_AUTH" "a stored credential must not report NEEDS_GH_AUTH when the online check fails"
+
+  cat > "$fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+sleep 30
+SH
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" FM_GH_AUTH_TIMEOUT=1 \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 FM_BOOTSTRAP_NETWORK=only "$ROOT/bin/fm-bootstrap.sh")
+  assert_contains "$out" "NEEDS_GH_AUTH" "a hung gh must be bounded and then report NEEDS_GH_AUTH"
+  pass "gh auth probe is bounded and falls back to the offline credential read"
+}
+
 
 # FM_BOOTSTRAP_NETWORK splits one bootstrap run into its local and network
 # halves so a session start can compose its digest from the local half alone and
@@ -1944,6 +1971,7 @@ test_fleet_sync_timeout_empty_override_uses_default
 test_fleet_sync_timeout_is_computed_before_launch
 test_routine_bootstrap_confirmations_are_silent
 test_routine_bootstrap_contract_runs_under_system_bash
+test_gh_auth_probe_falls_back_to_offline_token
 test_network_phase_partitions_the_run
 test_network_sweeps_recheck_lock_ownership
 test_network_phases_record_per_step_elapsed_times
