@@ -604,7 +604,7 @@ snapshot_wait_current_reads() {  # <pid>...
 snapshot_capture_optional() {  # <source> <destination>
   local source=$1 destination=$2
   [ -f "$source" ] || return 0
-  cp -p -- "$source" "$destination" && return 0
+  cp -- "$source" "$destination" && return 0
   # Teardown may remove an optional observation after the existence check.
   if [ ! -e "$source" ]; then
     rm -f -- "$destination"

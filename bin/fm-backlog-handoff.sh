@@ -634,7 +634,7 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
     umask 077
     mktemp "${TMPDIR:-/tmp}/fm-handoff-payload.XXXXXX"
   ) || return 1
-  if ! cp -p -- "$outbox" "$snapshot"; then
+  if ! cp -- "$outbox" "$snapshot"; then
     rm -f -- "$snapshot"
     return 1
   fi

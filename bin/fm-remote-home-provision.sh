@@ -66,7 +66,7 @@ restore_owned_file() { # <relative-path>
   local rel=$1 dest="$FM_HOME/$1" backup="$TMP/before/$1"
   if [ -f "$backup.present" ]; then
     mkdir -p "$(dirname "$dest")" || return 1
-    cp -p -- "$backup" "$dest.tmp.rollback.$$" || return 1
+    cp -- "$backup" "$dest.tmp.rollback.$$" || return 1
     mv -f -- "$dest.tmp.rollback.$$" "$dest"
   else
     rm -f -- "$dest"
@@ -166,7 +166,7 @@ if [ -e "$FM_HOME" ] || [ -L "$FM_HOME" ]; then
     if [ -e "$existing" ] || [ -L "$existing" ]; then
       [ -f "$existing" ] && [ ! -L "$existing" ] || die "existing remote home has unsafe owned file: $rel"
       mkdir -p "$(dirname "$TMP/before/$rel")"
-      cp -p -- "$existing" "$TMP/before/$rel" || die "cannot snapshot existing remote home file: $rel"
+      cp -- "$existing" "$TMP/before/$rel" || die "cannot snapshot existing remote home file: $rel"
       : > "$TMP/before/$rel.present"
     fi
   done

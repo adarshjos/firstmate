@@ -592,7 +592,7 @@ fm_afk_contract_cmd_enter() {
     # Copy into a temporary name first and rename atomically, so a failed copy
     # never leaves a partial archive at a glob-visible name.
     archived_tmp=$(mktemp "$(dirname "$archived")/.afk-contract.archiving.XXXXXX") || { rm -f "$staged"; return 1; }
-    if ! cp -p "$record" "$archived_tmp" || ! mv "$archived_tmp" "$archived"; then
+    if ! cp "$record" "$archived_tmp" || ! mv "$archived_tmp" "$archived"; then
       rm -f "$staged" "$archived_tmp"
       return 1
     fi

@@ -2283,6 +2283,25 @@ _fm_autoarm_epoch_field() {  # <epoch-file> <field>
   return 1
 }
 
+# Age source for the autoarm ledger: its own updated_at field, so a rewrite
+# that keeps the field keeps the age without setting file times. Entries from
+# a build that recorded no updated_at fall back to the file's mtime.
+_fm_autoarm_epoch_mtime() {  # <epoch-file>
+  local stamp
+  stamp=$(_fm_autoarm_epoch_field "$1" updated_at 2>/dev/null || true)
+  case "$stamp" in
+    ''|*[!0-9]*) fm_path_mtime "$1" ;;
+    *) printf '%s\n' "$stamp" ;;
+  esac
+}
+
+_fm_autoarm_epoch_age() {  # <epoch-file>
+  local m now
+  m=$(_fm_autoarm_epoch_mtime "$1") || { echo 999999; return; }
+  fm_epoch_seconds_to now
+  echo $(( now - m ))
+}
+
 # Parse the current ledger claim. Sets FM_AUTOARM_GEN, FM_AUTOARM_OWNER,
 # FM_AUTOARM_OUTCOME, FM_AUTOARM_SESSION, FM_AUTOARM_RECOVERY,
 # FM_AUTOARM_OWNER_SESSION_ID, FM_AUTOARM_CLAUDE_SESSION (empty for an entry
@@ -2369,7 +2388,7 @@ fm_autoarm_claim_open() {  # <state-dir> [grace] [claude-session]
     recorded=$(fm_session_lock_recorded_session_id "$state" 2>/dev/null || true)
     [ -n "$recorded" ] && [ "$recorded" = "$FM_AUTOARM_OWNER_SESSION_ID" ] || return 1
   fi
-  if [ "$(fm_path_age "$epoch")" -ge "$grace" ] \
+  if [ "$(_fm_autoarm_epoch_age "$epoch")" -ge "$grace" ] \
     && [ "$(fm_path_age "$state/.last-watcher-beat")" -ge "$grace" ]; then
     return 1
   fi
@@ -2406,7 +2425,7 @@ fm_autoarm_midturn_healthy() {  # <state-dir> [grace]
   fm_recovery_marker_read "$state/.watcher-down" || return 1
   recovery=${FM_RECOVERY_MARKER_TOKEN##*:}
   [ -n "$FM_AUTOARM_RECOVERY" ] && [ "$FM_AUTOARM_RECOVERY" = "$recovery" ] || return 1
-  epoch_mtime=$(fm_path_mtime "$state/.claude-autoarm-epoch") || return 1
+  epoch_mtime=$(_fm_autoarm_epoch_mtime "$state/.claude-autoarm-epoch") || return 1
   beacon_mtime=$(fm_path_mtime "$state/.last-watcher-beat") || return 1
   [ "$epoch_mtime" -ge "$beacon_mtime" ]
 }
@@ -2589,7 +2608,7 @@ fm_autoarm_reset_owned() {  # <state-dir> <gen>
 # Move the current entry's session_pid from <old-pid> to <new-pid> when
 # bin/fm-lock.sh re-anchors a live lock line 1 within the same session, so a
 # rewake stays bound to the session-lock owner fm_autoarm_midturn_healthy
-# reads. Every other field, the identity line, and the ledger mtime are kept,
+# reads. Every other field, the identity line, and updated_at are kept,
 # so neither the rewake-versus-beacon order nor the stuck proof's age moves.
 # The caller holds state/.claude-autoarm.lock. Returns 0 when the entry records
 # another session_pid or none, and 1 when the rewrite failed.
@@ -2605,7 +2624,6 @@ fm_autoarm_rekey_session() {  # <state-dir> <old-pid> <new-pid>
   done
   tmp="$epoch.tmp.${BASHPID:-$$}"
   if { printf '%s\n' "$line" && sed '1d' "$epoch"; } > "$tmp" 2>/dev/null \
-    && touch -r "$epoch" "$tmp" 2>/dev/null \
     && mv -f "$tmp" "$epoch" 2>/dev/null; then
     return 0
   fi
@@ -2652,7 +2670,7 @@ fm_autoarm_claim_abandoned() {  # <state-dir> [grace]
   case "$outcome" in
     '') return 1 ;;
     arming)
-      [ "$(fm_path_age "$epoch")" -ge "$grace" ] || return 1
+      [ "$(_fm_autoarm_epoch_age "$epoch")" -ge "$grace" ] || return 1
       [ "$(fm_path_age "$state/.last-watcher-beat")" -ge "$grace" ] || return 1
       return 0
       ;;
@@ -2712,17 +2730,20 @@ fm_autoarm_release_abandoned() {  # <state-dir> [grace]
     done
   fi
   # Preserve the legacy lock's identity evidence in the ledger before the lock
-  # disappears, keeping the ledger's original mtime so the stuck proof's age
-  # window is not silently reopened. Best effort.
+  # disappears, carrying the ledger's age in an updated_at field so the stuck
+  # proof's age window is not silently reopened. Best effort.
   if [ -n "$recorded" ] && [ -n "$lock_pid" ] \
     && owner=$(_fm_autoarm_epoch_field "$epoch" owner_pid 2>/dev/null) \
     && [ "$owner" = "$lock_pid" ] \
     && [ -z "$(sed -n '2p' "$epoch" 2>/dev/null)" ]; then
     line1=$(sed -n '1p' "$epoch" 2>/dev/null || true)
+    case " $line1 " in
+      *" updated_at="*) ;;
+      *) line1="$line1 updated_at=$(fm_path_mtime "$epoch" 2>/dev/null || date +%s)" ;;
+    esac
     tmp="$epoch.tmp.${BASHPID:-$$}"
     if [ -n "$line1" ] \
       && printf '%s\n%s\n' "$line1" "$recorded" > "$tmp" 2>/dev/null \
-      && touch -r "$epoch" "$tmp" 2>/dev/null \
       && mv -f "$tmp" "$epoch" 2>/dev/null; then
       :
     fi

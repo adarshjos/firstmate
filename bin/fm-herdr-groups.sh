@@ -492,7 +492,7 @@ cmd_sidebar_config() {
     return 1
   fi
   backup="$target.bak-$(date +%s)"
-  cp -p "$target" "$backup" || {
+  cp "$target" "$backup" || {
     echo "fm-herdr-groups: could not back up $target" >&2
     return 1
   }

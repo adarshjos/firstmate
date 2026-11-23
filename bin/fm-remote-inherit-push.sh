@@ -96,7 +96,7 @@ while IFS= read -r rel; do
       fi
     fi
     snapshot="$TMP/item.$N.snapshot"
-    cp -p -- "$source" "$snapshot" || die "cannot snapshot inherited source: $source"
+    cp -- "$source" "$snapshot" || die "cannot snapshot inherited source: $source"
     [ -f "$snapshot" ] && [ ! -L "$snapshot" ] || die "inherited source snapshot is unsafe: $source"
     bytes=$(LC_ALL=C wc -c < "$snapshot" | tr -d ' ')
     hash=$(sha256_file "$snapshot") || die "cannot hash inherited source: $source"

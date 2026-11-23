@@ -3170,7 +3170,7 @@ snapshot_firstmate_home_process_events() {
   }
   for path in "$home/state/procevent"/*.source; do
     [ -e "$path" ] || continue
-    if [ ! -f "$path" ] || [ -L "$path" ] || ! cp -p -- "$path" "$backup/"; then
+    if [ ! -f "$path" ] || [ -L "$path" ] || ! cp -- "$path" "$backup/"; then
       rm -rf -- "$backup"
       echo "REFUSED: cannot preserve process-event registrations for $label $home" >&2
       return 1
