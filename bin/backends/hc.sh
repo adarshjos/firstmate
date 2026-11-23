@@ -302,9 +302,7 @@ fm_backend_hc_target_ready() {  # <target> [expected-label]
 # connect`. Prints the negotiated generation, nothing on failure.
 fm_backend_hc_hello() {  # <session>
   local session=$1 out gen
-  out=$(printf '{"jsonrpc":"2.0","method":"hello","params":{"generation":%s},"id":1}\n' \
-      "$FM_BACKEND_HC_GENERATION" \
-    | fm_backend_hc_env_run "$session" connect --session "$session" 2>/dev/null) || return 1
+  out=$(fm_backend_hc_hello_raw "$session") || return 1
   gen=$(printf '%s' "$out" | jq -r '.result.generation // empty' 2>/dev/null)
   [ -n "$gen" ] || return 1
   printf '%s' "$gen"
