@@ -249,22 +249,21 @@ acknowledged_json() { # <inbox-dir> -> JSON array of parent record names
 }
 
 snapshot_json() { # <id>
-  local id=$1 state="$HOME_DIR/state" report=false ack
-  local busy_file="$state/$id.busy-state" turn_file="$state/$id.turn-ended"
+  local id=$1 state="$HOME_DIR/state" report=false turn='' has_busy=0 busy='' ack
   ack=$(acknowledged_json "$state/$id.inbox")
   [ -f "$HOME_DIR/data/$id/report.md" ] && report=true
-  local turn=''
-  [ -f "$turn_file" ] && turn=$(file_mtime "$turn_file")
-  if [ -f "$busy_file" ]; then
-    # A trailing sentinel keeps the final newline through command substitution.
-    local busy
-    busy=$(cat "$busy_file"; printf x)
-    jq -nc --arg busy "${busy%x}" --arg turn "$turn" --argjson ack "$ack" --argjson report "$report" \
-      '{busy_state: $busy, turn_ended: (if $turn == "" then null else ($turn | tonumber) end), acknowledged: $ack, report_exists: $report}'
-  else
-    jq -nc --arg turn "$turn" --argjson ack "$ack" --argjson report "$report" \
-      '{busy_state: null, turn_ended: (if $turn == "" then null else ($turn | tonumber) end), acknowledged: $ack, report_exists: $report}'
+  [ -f "$state/$id.turn-ended" ] && turn=$(file_mtime "$state/$id.turn-ended")
+  if [ -f "$state/$id.busy-state" ]; then
+    has_busy=1
+    # The sentinel keeps the final newline through command substitution.
+    busy=$(cat "$state/$id.busy-state"; printf x)
+    busy=${busy%x}
   fi
+  jq -nc --argjson has_busy "$has_busy" --arg busy "$busy" --arg turn "$turn" \
+    --argjson ack "$ack" --argjson report "$report" \
+    '{busy_state: (if $has_busy == 1 then $busy else null end),
+      turn_ended: (if $turn == "" then null else ($turn | tonumber) end),
+      acknowledged: $ack, report_exists: $report}'
 }
 
 emit_wait() { # <id> <status> <snapshot-json> [delta-header-file] [payload-file]
