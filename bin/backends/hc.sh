@@ -18,7 +18,9 @@
 # terminal lives in (HC_SESSION at spawn time, `default` when unset) and
 # <address> is hc's own terminal address (`t7`). Every call re-exports exactly
 # that HC_SESSION, so a target keeps naming the core it was created on even when
-# the caller's ambient HC_SESSION differs. Measured on hc 0.1.13: HC_SESSION
+# the caller's ambient HC_SESSION differs. A terminal on a
+# machine added to that session (`hc machine add`) has the address
+# `<machine>/t7`; its agent state is probed on the machine. Measured on hc 0.1.13: HC_SESSION
 # wins over an inherited HC_TERMINAL_SOCKET, so a firstmate running inside an hc
 # terminal still reaches the recorded core.
 #
@@ -71,6 +73,10 @@
 # (including `send --wait` and the `hello` handshake) was exercised against.
 FM_BACKEND_HC_MIN_VERSION=0.1.14
 
+# The oldest hc a machine may run: 0.1.22 carries the machine fixes the
+# remote worker path relies on.
+FM_BACKEND_HC_MACHINE_MIN_VERSION=0.1.22
+
 # The newest release the adapter was exercised against. Versions between the
 # floor and this one are tested; a newer one is not refused, because the schema
 # gate below catches an API change that matters.
@@ -104,10 +110,28 @@ fm_backend_hc_bin() {
   command -v herdr-core 2>/dev/null || command -v hc 2>/dev/null
 }
 
+# fm_backend_hc_version_num: x.y.z as one comparable integer; a missing or
+# non-numeric part counts as 0.
+fm_backend_hc_version_num() {  # <x.y.z>
+  local major rest minor patch
+  major=${1%%.*}
+  rest=${1#*.}
+  minor=${rest%%.*}
+  case "$rest" in
+    *.*) patch=${rest#*.} ;;
+    *) patch=0 ;;
+  esac
+  patch=${patch%%[^0-9]*}
+  case "$major" in ''|*[!0-9]*) major=0 ;; esac
+  case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
+  case "$patch" in ''|*[!0-9]*) patch=0 ;; esac
+  printf '%s' $((major * 1000000 + minor * 1000 + patch))
+}
+
 # fm_backend_hc_version_check: refuse loudly on a missing, misnamed, or
 # older-than-verified binary. `<bin> --version` must print `hc x.y.z`.
 fm_backend_hc_version_check() {
-  local bin raw ver major rest minor patch cur min fmaj fmin fpat
+  local bin raw ver cur min
   bin=$(fm_backend_hc_bin) || {
     echo "error: backend=hc selected but no 'herdr-core' or 'hc' binary was found on PATH (install Herdr Core per docs/hc-backend.md or set FM_HC_BIN)" >&2
     return 1
@@ -124,26 +148,45 @@ fm_backend_hc_version_check() {
       return 1
       ;;
   esac
-  major=${ver%%.*}
-  rest=${ver#*.}
-  minor=${rest%%.*}
-  case "$rest" in
-    *.*) patch=${rest#*.} ;;
-    *) patch=0 ;;
-  esac
-  patch=${patch%%[^0-9]*}
-  case "$major" in ''|*[!0-9]*) major=0 ;; esac
-  case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
-  case "$patch" in ''|*[!0-9]*) patch=0 ;; esac
-  IFS=. read -r fmaj fmin fpat <<EOF
-$FM_BACKEND_HC_MIN_VERSION
-EOF
-  cur=$((major * 1000000 + minor * 1000 + patch))
-  min=$((fmaj * 1000000 + fmin * 1000 + fpat))
+  cur=$(fm_backend_hc_version_num "$ver")
+  min=$(fm_backend_hc_version_num "$FM_BACKEND_HC_MIN_VERSION")
   if [ "$cur" -lt "$min" ]; then
     echo "error: herdr-core $ver is older than the verified minimum $FM_BACKEND_HC_MIN_VERSION; update herdr-core before using backend=hc" >&2
     return 1
   fi
+  return 0
+}
+
+# fm_backend_hc_machine_ready: prove <machine> on <session>'s core can host a
+# worker: connected, at least FM_BACKEND_HC_MACHINE_MIN_VERSION, and keeping
+# its core running after logout. Each failure prints its own message.
+fm_backend_hc_machine_ready() {  # <session> <machine>
+  local session=${1:-} machine=${2:-} json row state version linger
+  fm_backend_hc_atom_valid "$session" || { echo "error: refusing hc session '$session'" >&2; return 1; }
+  fm_backend_hc_atom_valid "$machine" || { echo "error: refusing hc machine name '$machine'" >&2; return 1; }
+  json=$(fm_backend_hc_cli "$session" machine ls --json 2>/dev/null) \
+    || { echo "error: could not read the machine list of hc session '$session'" >&2; return 1; }
+  row=$(printf '%s' "$json" | jq -r --arg m "$machine" '[.machines[]? | select(.name == $m)] | first // empty
+    | [.state // "", .version // "", (.keeps_running_after_logout | tostring)] | join("|")' 2>/dev/null) \
+    || { echo "error: could not read the machine list of hc session '$session'" >&2; return 1; }
+  [ -n "$row" ] || { echo "error: hc machine '$machine' is not added to session '$session'" >&2; return 1; }
+  IFS='|' read -r state version linger <<EOF
+$row
+EOF
+  [ "$state" = connected ] \
+    || { echo "error: hc machine '$machine' is not connected (state: ${state:-unknown})" >&2; return 1; }
+  version=${version#hc }
+  version=${version%%[[:space:]]*}
+  case "$version" in
+    [0-9]*.[0-9]*.[0-9]*) ;;
+    *) echo "error: hc machine '$machine' reports an unusable version '$version'" >&2; return 1 ;;
+  esac
+  if [ "$(fm_backend_hc_version_num "$version")" -lt "$(fm_backend_hc_version_num "$FM_BACKEND_HC_MACHINE_MIN_VERSION")" ]; then
+    echo "error: hc machine '$machine' runs hc $version, older than the required $FM_BACKEND_HC_MACHINE_MIN_VERSION" >&2
+    return 1
+  fi
+  [ "$linger" = true ] \
+    || { echo "error: hc machine '$machine' does not keep running after logout; enable linger on it before starting workers" >&2; return 1; }
   return 0
 }
 
@@ -189,13 +232,31 @@ fm_backend_hc_atom_valid() {  # <value>
   esac
 }
 
+# An address is hc's own `t7`, or `<machine>/t7` for a terminal on a machine
+# added to the session (`hc machine add`). hc accepts the same string on
+# get/read/send/keys/kill/rm, so it travels through every call unchanged.
 fm_backend_hc_address_valid() {  # <value>
-  case "$1" in
+  local rest=$1
+  case "$rest" in
+    */*)
+      fm_backend_hc_atom_valid "${rest%%/*}" || return 1
+      rest=${rest#*/}
+      ;;
+  esac
+  case "$rest" in
     t*) ;;
     *) return 1 ;;
   esac
-  case "${1#t}" in
+  case "${rest#t}" in
     ''|*[!0123456789abcdefghijklmnopqrstuvwxyz]*) return 1 ;;
+  esac
+}
+
+# fm_backend_hc_address_machine: the machine of a `<machine>/t7` address;
+# empty for a core-local address.
+fm_backend_hc_address_machine() {  # <address>
+  case "$1" in
+    */*) printf '%s' "${1%%/*}" ;;
   esac
 }
 
@@ -680,8 +741,9 @@ fm_backend_hc_kill() {  # <target> [unused] [expected-label]
 # classified from its native status when the program reports one, otherwise
 # from hc's foreground process through the shared classifier.
 fm_backend_hc_agent_state() {  # <target>
-  local json rc fields state name argv0 args pid class
+  local json rc fields state name argv0 args pid class machine
   fm_backend_hc_parse_target "${1:-}" || { printf 'unreadable'; return 0; }
+  machine=$(fm_backend_hc_address_machine "$FM_BACKEND_HC_ADDRESS")
   json=$(fm_backend_hc_get "$1")
   rc=$?
   if [ "$rc" -eq 3 ]; then printf 'missing'; return 0; fi
@@ -707,7 +769,13 @@ EOF
     *) printf 'unreadable'; return 0 ;;
   esac
   [ -n "$name$argv0" ] || { printf 'unreadable'; return 0; }
-  class=$(fm_agent_process_classify "$name" "$argv0" "$args" "$pid")
+  # A machine terminal's pid belongs to the machine, so it never reaches the
+  # classifier, which reads /proc and ps on this host.
+  if [ -n "$machine" ]; then
+    class=$(fm_agent_process_classify "$name" "$argv0" "$args")
+  else
+    class=$(fm_agent_process_classify "$name" "$argv0" "$args" "$pid")
+  fi
   [ "$class" != agent ] || { printf 'alive'; return 0; }
   # A launcher (a wrapper script, or a tool that runs the harness as a child)
   # is what hc names as the foreground; the harness itself is another member
@@ -715,7 +783,11 @@ EOF
   # wrapper waiting on the harness is such a launcher, so a shell is only dead
   # once its group holds no harness.
   rc=0
-  fm_backend_hc_group_has_agent "$pid" || rc=$?
+  if [ -n "$machine" ]; then
+    fm_backend_hc_machine_group_has_agent "$FM_BACKEND_HC_SESSION" "$machine" "$pid" || rc=$?
+  else
+    fm_backend_hc_group_has_agent "$pid" || rc=$?
+  fi
   case "$rc" in
     0) printf 'alive'; return 0 ;;
     2) printf 'unreadable'; return 0 ;;
@@ -737,6 +809,26 @@ fm_backend_hc_group_has_agent() {  # <pid>
     [ "$mpgid" = "$pgid" ] && [ "$member" != "$pid" ] || continue
     args=$(LC_ALL=C ps -o args= -p "$member" 2>/dev/null) || continue
     [ "$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$member")" = agent ] && return 0
+  done <<EOF
+$table
+EOF
+  return 1
+}
+
+# fm_backend_hc_machine_group_has_agent: the same probe on a machine, from one
+# `hc exec` of `ps` there. The machine's own table names the group, so no
+# machine pid is looked up on this host. Same 0/1/2 contract.
+fm_backend_hc_machine_group_has_agent() {  # <session> <machine> <pid>
+  local session=$1 machine=$2 pid=$3 table pgid member mpgid comm args
+  case "$pid" in ''|*[!0123456789]*) return 2 ;; esac
+  fm_backend_hc_atom_valid "$machine" || return 2
+  table=$(fm_backend_hc_cli "$session" exec --on "$machine" --timeout 20 -- \
+    ps -A -o pid=,pgid=,comm=,args= 2>/dev/null) || return 2
+  pgid=$(printf '%s\n' "$table" | awk -v p="$pid" '$1 == p { print $2; exit }')
+  [ -n "$pgid" ] || return 2
+  while read -r member mpgid comm args; do
+    [ "$mpgid" = "$pgid" ] && [ "$member" != "$pid" ] || continue
+    [ "$(fm_agent_process_classify "$comm" "${args%% *}" "$args")" = agent ] && return 0
   done <<EOF
 $table
 EOF

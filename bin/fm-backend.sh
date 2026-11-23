@@ -638,6 +638,22 @@ fm_backend_endpoint_atom_valid() {  # <value>
   esac
 }
 
+# An hc terminal is `t7`, or `<machine>/t7` for a terminal on an added machine.
+fm_backend_hc_terminal_endpoint_valid() {  # <value>
+  local rest=$1
+  case "$rest" in
+    */*)
+      case "${rest%%/*}" in ''|-*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+      rest=${rest#*/}
+      ;;
+  esac
+  case "$rest" in
+    t?*) ;;
+    *) return 1 ;;
+  esac
+  case "${rest#t}" in *[!0123456789abcdefghijklmnopqrstuvwxyz]*) return 1 ;; esac
+}
+
 # An Orca worktree id is the composite `<orca id>::<absolute worktree path>`
 # that Orca itself returns, so the `:` and `/` characters every real value
 # carries make the simple-atom check reject it. Firstmate hands the id back to
@@ -920,7 +936,7 @@ fm_backend_validate_task_endpoint() {  # <meta-file> <task-id>
       if [ -z "$recorded_session" ] || [ -z "$terminal" ] \
         || [ "$window" != "$recorded_session:$terminal" ] \
         || ! fm_backend_endpoint_atom_valid "$recorded_session" \
-        || ! fm_backend_endpoint_atom_valid "$terminal"; then
+        || ! fm_backend_hc_terminal_endpoint_valid "$terminal"; then
         echo "REFUSED: hc endpoint metadata for task $id is malformed or inconsistent; preserving task state." >&2
         return 1
       fi
