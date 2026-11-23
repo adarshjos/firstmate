@@ -114,7 +114,8 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Busy state | `hc get`, native `status.state`: `working` is `busy`, `idle` and `done` are `idle`, `blocked` and `error` keep their own words, anything else is `unknown`; a record with `reported: false` counts as no status |
 | Event wait | `hc events --json --label firstmate.home=<tag>`, one reader per watcher cycle; see Push events below |
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
-| Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
+| Close | `hc kill`, then `hc wait` for the exit (when the core lists `terminal.wait` in `hello.methods`), then `hc rm`, then `hc get` must answer not found |
+| Poll gap in spawn and control | `hc wait --timeout <gap>` instead of `sleep`, when the core lists `terminal.wait` in `hello.methods`; it wakes early on exit or a status change, and a plain `sleep` is the fallback |
 
 ## Push events
 

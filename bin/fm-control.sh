@@ -426,6 +426,20 @@ busy_verdict() {
   fm_busy_classify_meta "$META" "$ID" "$STATE"
 }
 
+# poll_pause: the gap between two state reads. On hc it blocks in `hc wait`
+# so an exit or status change wakes the loop at once; elsewhere, or on a core
+# without terminal.wait, it is a plain sleep. Sets PAUSED to the seconds that
+# really passed.
+poll_pause() {
+  PAUSED=$POLL
+  if [ "$BACKEND" = hc ] && declare -F fm_backend_hc_pause >/dev/null 2>&1; then
+    fm_backend_hc_pause "$T" "$POLL"
+    PAUSED=$FM_BACKEND_HC_PAUSED
+  else
+    sleep "$POLL"
+  fi
+}
+
 # wait_agent_state <wanted...> <timeout>: poll until agent_state prints one of
 # the wanted values. Prints the final observed state; returns 0 on a match.
 wait_agent_state() {  # <timeout> <wanted>...
@@ -440,8 +454,8 @@ wait_agent_state() {  # <timeout> <wanted>...
       fi
     done
     awk -v e="$elapsed" -v t="$timeout" 'BEGIN{exit !(e < t)}' || break
-    sleep "$POLL"
-    elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+    poll_pause
+    elapsed=$(awk -v e="$elapsed" -v p="$PAUSED" 'BEGIN{printf "%.3f", e + p}')
   done
   printf '%s' "$state"
   return 1

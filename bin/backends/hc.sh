@@ -599,6 +599,52 @@ fm_backend_hc_busy_state() {  # <target>
   esac
 }
 
+# fm_backend_hc_has_method: whether <session>'s core lists <method> in
+# hello.methods. The list is cached per session in the caller's shell, so call
+# this without command substitution. An unreadable hello is no, and is not
+# cached.
+fm_backend_hc_has_method() {  # <session> <method>
+  local session=$1 method=$2 out
+  if [ "${FM_BACKEND_HC_METHODS_FOR:-}" != "$session" ]; then
+    out=$(fm_backend_hc_hello_raw "$session" | jq -r '(.result.methods // [])[]' 2>/dev/null) || out=
+    [ -n "$out" ] || return 1
+    FM_BACKEND_HC_METHODS_FOR=$session
+    FM_BACKEND_HC_METHODS=$out
+  fi
+  printf '%s\n' "$FM_BACKEND_HC_METHODS" | grep -Fxq -- "$method"
+}
+
+# fm_backend_hc_pause: a sleep that hc can cut short. Blocks in `hc wait` for
+# up to <secs> and returns early when the terminal reports news (exit, a status
+# change). Falls back to a plain sleep when the core lacks terminal.wait or the
+# wait cannot run. Only a `timeout` result proves hc really blocked: any other
+# result may be an instant return on an already-idle or finished terminal, so
+# the next pause sleeps instead of spinning. Sets FM_BACKEND_HC_PAUSED to the
+# seconds that really elapsed (0 on an early wake), for callers that keep a
+# deadline.
+fm_backend_hc_pause() {  # <target> <secs>
+  local target=$1 secs=$2 out reason
+  FM_BACKEND_HC_PAUSED=$secs
+  if [ "${FM_BACKEND_HC_PAUSE_EARLY:-0}" != 1 ] \
+     && fm_backend_hc_parse_target "$target" \
+     && fm_backend_hc_has_method "$FM_BACKEND_HC_SESSION" terminal.wait \
+     && case "$secs" in ''|*[!0-9.]*) false ;; *) true ;; esac; then
+    out=$(fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" wait --json --timeout "$secs" "$FM_BACKEND_HC_ADDRESS" 2>/dev/null) || out=
+    reason=$(printf '%s' "$out" | jq -r '.reason // empty' 2>/dev/null) || reason=
+    if [ "$reason" = timeout ]; then
+      FM_BACKEND_HC_PAUSE_EARLY=0
+      return 0
+    fi
+    if [ -n "$reason" ]; then
+      FM_BACKEND_HC_PAUSE_EARLY=1
+      FM_BACKEND_HC_PAUSED=0
+      return 0
+    fi
+  fi
+  FM_BACKEND_HC_PAUSE_EARLY=0
+  sleep "$secs"
+}
+
 # fm_backend_hc_kill: end the program and remove the terminal, then prove it is
 # gone. Already absent is a silent success; a terminal still present, a core
 # that cannot be read, or a terminal without this home's labels is a refusal.
@@ -611,7 +657,12 @@ fm_backend_hc_kill() {  # <target> [unused] [expected-label]
     foreign) echo "error: hc terminal $target does not carry this task's labels; refusing to close it" >&2; return 1 ;;
     unreadable) echo "error: hc terminal $target could not be read, so it was not closed" >&2; return 1 ;;
   esac
-  [ "$state" != ready ] || fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" kill --json "$FM_BACKEND_HC_ADDRESS" >/dev/null 2>&1 || true
+  if [ "$state" = ready ]; then
+    fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" kill --json "$FM_BACKEND_HC_ADDRESS" >/dev/null 2>&1 || true
+    # Let the exit land before rm, so the proof below reads a settled terminal.
+    ! fm_backend_hc_has_method "$FM_BACKEND_HC_SESSION" terminal.wait \
+      || fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" wait --json --timeout 3 "$FM_BACKEND_HC_ADDRESS" >/dev/null 2>&1 || true
+  fi
   fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" rm --json "$FM_BACKEND_HC_ADDRESS" >/dev/null 2>&1 || true
   state=$(fm_backend_hc_endpoint_state "$target")
   case "$state" in

@@ -45,8 +45,10 @@ case "$cmd" in
       feats=$(printf '%s' "$FAKE_HC_FEATURES" | sed 's/[^,][^,]*/"&"/g')
       feats=",\"features\":[$feats]"
     fi
-    printf '{"jsonrpc":"2.0","id":1,"result":{"generation":%s%s}}\n' "${FAKE_HC_GENERATION:-1}" "$feats"
+    printf '{"jsonrpc":"2.0","id":1,"result":{"generation":%s%s,"methods":%s}}\n' \
+      "${FAKE_HC_GENERATION:-1}" "$feats" "${FAKE_HC_METHODS:-[\"hello\"]}"
     ;;
+  wait) cat "$D/wait.json" 2>/dev/null || printf '{"reason":"timeout"}\n' ;;
   events)
     [ -e "$D/events.fail" ] && exit 1
     cat "$D/events.out" 2>/dev/null
@@ -834,6 +836,48 @@ test_endpoint_state_cannot_be_faked_by_program_text() {
   pass "hc: an endpoint verdict reads members, never text a program controls"
 }
 
+# shellcheck disable=SC2016 # the inner shell expands it
+test_pause_waits_on_hc_only_when_the_core_lists_terminal_wait() {
+  local tag out
+  setup_case pause
+  tag=$(hometag_of)
+  write_terminal "$D" t1 live fm-a1 "$tag" zsh /bin/zsh
+  out=$(hc_shell 'fm_backend_hc_pause fmtest:t1 0.05; echo "paused=$FM_BACKEND_HC_PAUSED"')
+  assert_contains "$out" paused=0.05 "a core without terminal.wait must fall back to a plain sleep"
+  assert_not_contains "$(cat "$D/log")" $'\x1fwait\x1f' "no hc wait without terminal.wait in hello.methods"
+  : > "$D/log"
+  out=$(FAKE_HC_METHODS='["hello","terminal.wait"]' hc_shell 'fm_backend_hc_pause fmtest:t1 0.05; echo "paused=$FM_BACKEND_HC_PAUSED"')
+  assert_contains "$out" paused=0.05 "a timed-out wait counts as a full pause"
+  assert_contains "$(cat "$D/log")" $'\x1fwait\x1f--json\x1f--timeout\x1f0.05\x1ft1' "pause must block in hc wait on the terminal"
+  pass "hc: pause gates hc wait on hello.methods"
+}
+
+# shellcheck disable=SC2016 # the inner shell expands it
+test_pause_wakes_early_on_news_and_never_spins() {
+  local tag out
+  setup_case pause-early
+  tag=$(hometag_of)
+  write_terminal "$D" t1 live fm-a1 "$tag" zsh /bin/zsh
+  printf '{"reason":"exit","ended":true}\n' > "$D/wait.json"
+  out=$(FAKE_HC_METHODS='["hello","terminal.wait"]' hc_shell '
+    fm_backend_hc_pause fmtest:t1 0.05; echo "first=$FM_BACKEND_HC_PAUSED"
+    fm_backend_hc_pause fmtest:t1 0.05; echo "second=$FM_BACKEND_HC_PAUSED"')
+  assert_contains "$out" first=0 "an early wake reports no elapsed time"
+  assert_contains "$out" second=0.05 "the pause after an early wake must sleep instead of spinning"
+  [ "$(grep -c $'\x1fwait\x1f' "$D/log")" -eq 1 ] || fail "only the first pause may call hc wait"
+  pass "hc: pause wakes early on news and sleeps next time"
+}
+
+test_kill_waits_for_the_exit_when_the_core_supports_it() {
+  local tag
+  setup_case kill-wait
+  tag=$(hometag_of)
+  write_terminal "$D" t1 live fm-a1 "$tag" zsh /bin/zsh
+  FAKE_HC_METHODS='["hello","terminal.wait"]' hc_shell 'fm_backend_kill hc fmtest:t1' || fail "kill must still succeed"
+  assert_contains "$(cat "$D/log")" $'\x1fwait\x1f--json\x1f--timeout\x1f3\x1ft1' "kill waits for the exit before rm"
+  pass "hc: kill waits for the exit before removing the terminal"
+}
+
 fm_test_run \
   test_hc_is_spawn_capable_and_needs_app_signals \
   test_required_tool_check_uses_the_adapter_resolver \
@@ -869,4 +913,7 @@ fm_test_run \
   test_wait_transition_ends_on_a_finished_terminal_and_a_timeout \
   test_wait_transition_reports_a_failed_reader_as_unusable \
   test_calls_start_no_env_and_target_checks_start_no_jq \
-  test_endpoint_state_cannot_be_faked_by_program_text
+  test_endpoint_state_cannot_be_faked_by_program_text \
+  test_pause_waits_on_hc_only_when_the_core_lists_terminal_wait \
+  test_pause_wakes_early_on_news_and_never_spins \
+  test_kill_waits_for_the_exit_when_the_core_supports_it

@@ -5632,6 +5632,17 @@ spawn_send_text_line() { # <target> <text>
   hc) fm_backend_hc_send_text_line "$1" "$2" "$W" ;;
   esac
 }
+# spawn_pause <secs>: the gap between two readiness reads. On hc it blocks in
+# `hc wait` so an exit or status change wakes the loop at once; elsewhere, or
+# on a core without terminal.wait, it is a plain sleep.
+spawn_pause() { # <secs>
+  if [ "$BACKEND" = hc ] && declare -F fm_backend_hc_pause >/dev/null 2>&1; then
+    fm_backend_hc_pause "${T:-${WT_TARGET:-}}" "$1"
+  else
+    sleep "$1"
+  fi
+}
+
 spawn_current_path() { # <target>
   case "$BACKEND" in
   tmux) fm_backend_tmux_current_path "$1" ;;
@@ -5730,7 +5741,7 @@ spawn_assert_agent_worktree() {
   # repeat the idempotent cd once in case input arrived before shell readiness.
   [ "$BACKEND" != herdr ] || last_poll=120
   for i in $(seq 0 "$last_poll"); do
-    [ "$i" -eq 0 ] || sleep 0.5
+    [ "$i" -eq 0 ] || spawn_pause 0.5
     seen=$(spawn_current_path "$WT_TARGET" || true)
     if [ -n "$seen" ] && [ "$(real_path_or_raw "$seen")" = "$expected" ]; then
       return 0
@@ -5807,7 +5818,7 @@ kimi_wait_for_ready() {
     if [ -z "$pane" ]; then
       ready_captures=0
       i=$((i + 1))
-      [ "$i" -ge "$max" ] || sleep "$interval"
+      [ "$i" -ge "$max" ] || spawn_pause "$interval"
       continue
     fi
     # Both refusals come before the complete-dialog test on purpose: the
@@ -5858,7 +5869,7 @@ kimi_wait_for_ready() {
       fi
     fi
     i=$((i + 1))
-    [ "$i" -ge "$max" ] || sleep "$interval"
+    [ "$i" -ge "$max" ] || spawn_pause "$interval"
   done
   if [ "$trust_still_visible" -eq 1 ]; then
     KIMI_READY_FAILURE_DETAIL="kimi trust dialog did not clear after selecting '$trust_affirmative' on $trust_enters poll(s); saw 'Trust this folder?', the navigation hint, selected '$trust_affirmative', and the negative $trust_negative option"
@@ -5888,7 +5899,7 @@ kimi_wait_for_delivery() {
     pane=$(kimi_capture)
     kimi_delivery_is_confirmed "$pane" && return 0
     i=$((i + 1))
-    [ "$i" -ge "$max" ] || sleep "$interval"
+    [ "$i" -ge "$max" ] || spawn_pause "$interval"
   done
   return 1
 }
@@ -5928,7 +5939,7 @@ rovo_wait_for_ready() {
       return 0
     fi
     i=$((i + 1))
-    [ "$i" -ge "$max" ] || sleep "$interval"
+    [ "$i" -ge "$max" ] || spawn_pause "$interval"
   done
   return 1
 }
@@ -5956,7 +5967,7 @@ rovo_wait_for_delivery() {
     pane=$(rovo_capture)
     rovo_delivery_is_confirmed "$pane" && return 0
     i=$((i + 1))
-    [ "$i" -ge "$max" ] || sleep "$interval"
+    [ "$i" -ge "$max" ] || spawn_pause "$interval"
   done
   return 1
 }
@@ -6023,7 +6034,7 @@ opencode2_wait_for_delivery() {
       fi
     fi
     i=$((i + 1))
-    [ "$i" -ge "$max" ] || sleep "$interval"
+    [ "$i" -ge "$max" ] || spawn_pause "$interval"
   done
   opencode2_turn_started
 }
@@ -6073,7 +6084,7 @@ agy_wait_for_working() {
       agy_pane_is_working "$pane" && return 0
     fi
     i=$((i + 1))
-    [ "$i" -ge "$max" ] || sleep "$interval"
+    [ "$i" -ge "$max" ] || spawn_pause "$interval"
   done
   return 1
 }
@@ -6126,7 +6137,7 @@ EOF
       esac
     fi
     i=$((i + 1))
-    [ "$i" -ge "$max" ] || sleep "$interval"
+    [ "$i" -ge "$max" ] || spawn_pause "$interval"
   done
   return 1
 }
@@ -6208,7 +6219,7 @@ elif [ "$RELAUNCH" -eq 1 ]; then
   for _ in $(seq 1 10); do
     relaunch_seen=$(spawn_current_path "$WT_TARGET" || true)
     [ -z "$relaunch_seen" ] || [ "$(real_path_or_raw "$relaunch_seen")" != "$relaunch_wt_real" ] || break
-    sleep 0.5
+    spawn_pause 0.5
   done
   if [ -z "$relaunch_seen" ] || [ "$(real_path_or_raw "$relaunch_seen")" != "$relaunch_wt_real" ]; then
     if [ "$BACKEND" != herdr ] && [ "$BACKEND" != rex ]; then
@@ -6223,7 +6234,7 @@ elif [ "$RELAUNCH" -eq 1 ]; then
     for _ in $(seq 1 10); do
       relaunch_seen=$(spawn_current_path "$WT_TARGET" || true)
       [ -z "$relaunch_seen" ] || [ "$(real_path_or_raw "$relaunch_seen")" != "$relaunch_wt_real" ] || break
-      sleep 0.5
+      spawn_pause 0.5
     done
     if [ -z "$relaunch_seen" ] || [ "$(real_path_or_raw "$relaunch_seen")" != "$relaunch_wt_real" ]; then
       echo "error: task $ID's endpoint is in '${relaunch_seen:-unknown}' and did not return to its recorded worktree '$WT' when told to; refusing to relaunch an agent outside the copy holding its work" >&2
@@ -6290,7 +6301,7 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
         candidate=""
         [ -z "$p" ] || last_reason=$SPAWN_WT_REASON
       fi
-      sleep 1
+      spawn_pause 1
     done
     if [ -z "$WT" ]; then
       echo "error: treehouse get did not enter an isolated worktree within 60s (last seen '${last_seen:-none}': $last_reason; spawning project '$PROJ_ABS'); $(spawn_endpoint_hint)" >&2
@@ -8276,7 +8287,7 @@ if [ "$HARNESS" = hermes ] && [ "$RAW_LAUNCH" -eq 0 ]; then
     case "$(fm_busy_classify "$BACKEND" "$T" hermes "$ID" "$STATE_REAL")" in
       'busy hermes-hook'|'idle hermes-hook') HERMES_READY=1; break ;;
     esac
-    sleep "${FM_HERMES_POLL_INTERVAL:-0.5}"
+    spawn_pause "${FM_HERMES_POLL_INTERVAL:-0.5}"
   done
   if [ "$HERMES_READY" != 1 ]; then
     echo "error: Hermes did not reach its TUI or process its brief in $T; inspect profile setup, provider errors, and first-run consent (only an already-selected No thanks is answered)" >&2
