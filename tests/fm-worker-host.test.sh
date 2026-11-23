@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# Behavior tests for bin/fm-worker-host.sh, the script a remote worker host
+# runs on behalf of the parent home. Everything runs in a temp home with fake
+# tools on PATH; no real hc, VM, or network is involved.
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+TMP_ROOT=$(fm_test_tmproot fm-worker-host)
+mkdir -p "$TMP_ROOT"
+TMP_ROOT=$(cd "$TMP_ROOT" && pwd -P)
+HOST="$ROOT/bin/fm-worker-host.sh"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+
+sha() { printf '%b' "$1" | shasum -a 256 | awk '{print $1}'; }
+EMPTY_SHA=$(sha '')
+
+new_home() { # <name> -> echoes a fresh home with the marker
+  local h="$TMP_ROOT/$1"
+  mkdir -p "$h/state" "$h/data" "$h/config"
+  printf 'machine=agent-host\nparent_tag=abc123\n' > "$h/.fm-worker-host"
+  printf '%s' "$h"
+}
+
+run_host() { # <home> <verb> [args...]
+  local h=$1; shift
+  FM_HOME="$h" FM_WORKER_HOST_POLL_SECONDS=0.05 "$HOST" "$@"
+}
+
+
+test_refusal_without_the_marker() {
+  BARE="$TMP_ROOT/bare-home"
+  mkdir -p "$BARE/state"
+  for verb in "doctor" "sync-code abc" "ensure-project p /x" "inbox-put t1 001.msg" "wait t1 0 $EMPTY_SHA 0"; do
+    OUT=$(run_host "$BARE" $verb </dev/null 2>&1); RC=$?
+    [ "$RC" -ne 0 ] || fail "$verb ran without the marker"
+    assert_contains "$OUT" '.fm-worker-host' "$verb refusal did not name the marker"
+  done
+  OUT=$(FM_HOME="$BARE" "$HOST" bogus 2>&1); RC=$?
+  [ "$RC" -ne 0 ] || fail "an unknown verb exited 0"
+  pass "every verb except setup refuses without the marker"
+}
+
+test_setup() {
+  S="$TMP_ROOT/setup-home"
+  mkdir -p "$S"
+  run_host "$S" setup --machine agent-host --parent-tag abc123 >/dev/null 2>&1 || fail "setup failed"
+  assert_grep 'machine=agent-host' "$S/.fm-worker-host" 'marker lacks the machine'
+  assert_grep 'parent_tag=abc123' "$S/.fm-worker-host" 'marker lacks the parent tag'
+  assert_equals hc "$(tr -d '\n' < "$S/config/backend")" 'setup did not pin the hc backend'
+  assert_equals manual "$(tr -d '\n' < "$S/config/backlog-backend")" 'setup did not turn the backlog gate off'
+  assert_line "$S/config/launch-env-allowlist" ANTHROPIC_BASE_URL 'allowlist lacks the gateway name'
+  assert_no_regex '/Users/|SSH_AUTH_SOCK|JAVA_HOME|NVM_DIR' "$S/config/launch-env-allowlist" 'allowlist forwards Mac-only names'
+  run_host "$S" setup --machine agent-host --parent-tag abc123 >/dev/null 2>&1 || fail "a repeat setup with the same identity failed"
+  OUT=$(run_host "$S" setup --machine other --parent-tag abc123 2>&1); RC=$?
+  [ "$RC" -ne 0 ] || fail "setup rewrote the marker for a different machine"
+  assert_grep 'machine=agent-host' "$S/.fm-worker-host" 'a refused setup changed the marker'
+  OUT=$(run_host "$TMP_ROOT/none" setup --machine 'bad name' --parent-tag abc 2>&1); RC=$?
+  [ "$RC" -ne 0 ] || fail "setup accepted a machine name with a space"
+  pass "setup seeds the host home, is idempotent, and never rewrites the identity"
+}
+
+test_doctor() {
+  D=$(new_home doctor-home)
+  FB="$TMP_ROOT/doctor-bin"
+  mkdir -p "$FB" "$TMP_ROOT/doctor-user/.claude" "$D/projects/alpha"
+  for t in treehouse claude; do printf '#!/bin/sh\necho "%s 1.0"\n' "$t" > "$FB/$t"; done
+  printf '#!/bin/sh\necho "hc 0.1.22"\n' > "$FB/hc"
+  printf '#!/bin/sh\n[ "$1 $2" = "auth status" ] && exit 0\necho gh 2.0\n' > "$FB/gh"
+  chmod +x "$FB"/*
+  ln -s "$(command -v jq)" "$FB/jq"
+  ln -s "$(command -v git)" "$FB/git"
+  printf '{"apiKeyHelper":"cat /home/agent/.token"}\n' > "$TMP_ROOT/doctor-user/.claude/settings.json"
+  doctor() { PATH="$FB:/usr/bin:/bin" HOME="$TMP_ROOT/doctor-user" run_host "$D" doctor 2>&1; }
+  OUT=$(doctor); RC=$?
+  [ "$RC" -eq 0 ] || fail "doctor failed with every tool present: $OUT"
+  for c in git jq hc treehouse claude gh key-helper projects; do
+    assert_contains "$OUT" "$c " "doctor printed no line for $c"
+  done
+  assert_contains "$OUT" 'hc ok 0.1.22' 'doctor did not report the hc version'
+  assert_contains "$OUT" 'projects ok 1' 'doctor did not count the project clone'
+  rm "$FB/claude"
+  OUT=$(doctor); RC=$?
+  [ "$RC" -ne 0 ] || fail "doctor passed without claude"
+  assert_contains "$OUT" 'claude missing' 'doctor did not flag the missing harness'
+  rm "$TMP_ROOT/doctor-user/.claude/settings.json"
+  OUT=$(doctor)
+  assert_contains "$OUT" 'key-helper missing' 'doctor did not flag the missing key helper'
+  pass "doctor prints one line per check and exits non-zero on a missing one"
+}
+
+test_sync_code() {
+  SRC="$TMP_ROOT/code-src"
+  git init -q -b main "$SRC"
+  git -C "$SRC" commit -q --allow-empty -m c1
+  git clone -q "$SRC" "$TMP_ROOT/code-root"
+  git -C "$SRC" commit -q --allow-empty -m c2
+  C2=$(git -C "$SRC" rev-parse HEAD)
+  C1=$(git -C "$SRC" rev-parse HEAD~1)
+  SC=$(new_home sync-home)
+  sync_code() { FM_WORKER_HOST_CODE_ROOT="$TMP_ROOT/code-root" run_host "$SC" sync-code "$@" 2>&1; }
+  OUT=$(sync_code "$C2") || fail "sync-code did not fetch a commit that is on origin: $OUT"
+  assert_equals "$C2" "$(git -C "$TMP_ROOT/code-root" rev-parse HEAD)" 'sync-code did not check out the commit from origin'
+  assert_contains "$OUT" "head=$C2" 'sync-code did not print the resulting head'
+  OUT=$(sync_code "$C1") || fail "sync-code could not move back to a known commit"
+  assert_equals "$C1" "$(git -C "$TMP_ROOT/code-root" rev-parse HEAD)" 'sync-code did not move to the older commit'
+  git -C "$SRC" commit -q --allow-empty -m c3
+  C3=$(git -C "$SRC" rev-parse HEAD)
+  git -C "$TMP_ROOT/code-root" remote set-url origin "$TMP_ROOT/missing-origin"
+  OUT=$(sync_code "$C3"); RC=$?
+  [ "$RC" -ne 0 ] || fail "sync-code accepted a commit it could not find"
+  BUNDLE="$TMP_ROOT/c3.bundle"
+  git -C "$SRC" bundle create "$BUNDLE" main "^$C2" >/dev/null 2>&1
+  OUT=$(sync_code "$C3" "$BUNDLE") || fail "sync-code did not take the commit from a bundle: $OUT"
+  assert_equals "$C3" "$(git -C "$TMP_ROOT/code-root" rev-parse HEAD)" 'sync-code did not check out the bundled commit'
+  OUT=$(sync_code 'not-a-sha'); RC=$?
+  [ "$RC" -ne 0 ] || fail "sync-code accepted a non-hex revision"
+  OUT=$(sync_code '--upload-pack=x'); RC=$?
+  [ "$RC" -ne 0 ] || fail "sync-code accepted an option-looking revision"
+  printf 'x\n' >> "$TMP_ROOT/code-root/tracked.txt"
+  git -C "$TMP_ROOT/code-root" add tracked.txt
+  OUT=$(sync_code "$C1"); RC=$?
+  [ "$RC" -ne 0 ] || fail "sync-code moved a dirty code tree"
+  assert_equals "$C3" "$(git -C "$TMP_ROOT/code-root" rev-parse HEAD)" 'a refused sync-code still moved the head'
+  pass "sync-code checks out a commit from origin or a bundle and refuses bad input"
+}
+
+test_ensure_project() {
+  PS=$(new_home project-home)
+  ORIGIN="$TMP_ROOT/proj-origin"
+  git init -q -b main "$ORIGIN"
+  git -C "$ORIGIN" commit -q --allow-empty -m p1
+  OUT=$(run_host "$PS" ensure-project alpha "$ORIGIN" 2>&1) || fail "ensure-project could not clone: $OUT"
+  [ -d "$PS/projects/alpha/.git" ] || fail "ensure-project made no clone"
+  git -C "$ORIGIN" commit -q --allow-empty -m p2
+  OUT=$(run_host "$PS" ensure-project alpha "$ORIGIN" 2>&1) || fail "ensure-project could not refresh: $OUT"
+  assert_equals "$(git -C "$ORIGIN" rev-parse HEAD)" "$(git -C "$PS/projects/alpha" rev-parse origin/main)" 'ensure-project did not fetch the new commit'
+  OUT=$(run_host "$PS" ensure-project alpha "$TMP_ROOT/other-origin" 2>&1); RC=$?
+  [ "$RC" -ne 0 ] || fail "ensure-project accepted a different origin for an existing clone"
+  for bad in '../escape' 'a/b' '.hidden' '-x' ''; do
+    OUT=$(run_host "$PS" ensure-project "$bad" "$ORIGIN" 2>&1); RC=$?
+    [ "$RC" -ne 0 ] || fail "ensure-project accepted the name '$bad'"
+  done
+  OUT=$(run_host "$PS" ensure-project beta '--upload-pack=x' 2>&1); RC=$?
+  [ "$RC" -ne 0 ] || fail "ensure-project accepted an option-looking origin"
+  [ ! -e "$PS/projects/beta" ] || fail "a refused ensure-project left a directory"
+  pass "ensure-project clones, refreshes, and refuses a changed origin or a bad name"
+}
+
+test_inbox_put() {
+  IH=$(new_home inbox-home)
+  put() { printf '%s' "$3" | run_host "$IH" inbox-put "$1" "$2"; }
+  REC1=$(put t1 001.msg $'steer one\nline two\n') || fail "inbox-put failed"
+  [ -f "$IH/state/t1.inbox/$REC1" ] || fail "inbox-put named a record that does not exist: $REC1"
+  # shellcheck disable=SC1091
+  . "$ROOT/bin/fm-task-inbox-lib.sh"
+  BODY=$(fm_task_inbox_body "$IH/state/t1.inbox/$REC1"; printf x); BODY=${BODY%x}
+  [ "$BODY" = $'steer one\nline two\n' ] || fail "inbox-put changed the body: $(printf %q "$BODY")"
+  REC1B=$(put t1 001.msg $'steer one\nline two\n') || fail "a repeated inbox-put failed"
+  assert_equals "$REC1" "$REC1B" 'a repeated inbox-put made a second record'
+  REC2=$(put t1 002.msg 'steer two') || fail "a second inbox-put failed"
+  [ "$REC2" != "$REC1" ] || fail "a different body reused the first record"
+  COUNT=$(find "$IH/state/t1.inbox" -maxdepth 1 -name '*.msg' | wc -l | tr -d ' ')
+  assert_equals 2 "$COUNT" 'the inbox did not hold exactly two records'
+  OUT=$(put t1 'bad name' x 2>&1); RC=$?
+  [ "$RC" -ne 0 ] || fail "inbox-put accepted a bad record name"
+  OUT=$(put '../t1' 003.msg x 2>&1); RC=$?
+  [ "$RC" -ne 0 ] || fail "inbox-put accepted a traversal task id"
+  pass "inbox-put writes through the idempotent writer and refuses bad names"
+}
+
+test_wait() {
+  W=$(new_home wait-home)
+  wait_json() { # <offset> <prefix> <seconds> [snapshot]
+    run_host "$W" wait t1 "$1" "$2" "$3" ${4:+"$4"}
+  }
+  STATUS="$W/state/t1.status"
+
+  # idle: nothing appended
+  OUT=$(wait_json 0 "$EMPTY_SHA" 0) || fail "an idle wait failed"
+  assert_equals idle "$(printf '%s' "$OUT" | jq -r .status)" 'an idle wait did not report idle'
+  assert_equals false "$(printf '%s' "$OUT" | jq -r .report_exists)" 'report_exists was true with no report'
+  assert_equals '[]' "$(printf '%s' "$OUT" | jq -c .acknowledged)" 'acknowledged was not empty'
+  assert_equals null "$(printf '%s' "$OUT" | jq -c .busy_state)" 'busy_state was not null with no file'
+  assert_equals null "$(printf '%s' "$OUT" | jq -c .turn_ended)" 'turn_ended was not null with no file'
+
+  # delta
+  printf 'working [at=1]: one\n' > "$STATUS"
+  OUT=$(wait_json 0 "$EMPTY_SHA" 3) || fail "a delta wait failed"
+  assert_equals delta "$(printf '%s' "$OUT" | jq -r .status)" 'a grown log did not report a delta'
+  assert_equals 20 "$(printf '%s' "$OUT" | jq -r .delta.to_offset)" 'the delta end offset is wrong'
+  assert_equals "$(sha 'working [at=1]: one\n')" "$(printf '%s' "$OUT" | jq -r .delta.payload_sha256)" 'the payload hash is wrong'
+  assert_equals 'working [at=1]: one' "$(printf '%s' "$OUT" | jq -r .delta.payload_b64 | base64 -d)" 'the payload does not decode'
+  PREFIX1=$(sha 'working [at=1]: one\n')
+
+  # an incomplete tail is withheld
+  printf 'working [at=2]: par' >> "$STATUS"
+  OUT=$(wait_json 20 "$PREFIX1" 0) || fail "a partial-line wait failed"
+  assert_equals idle "$(printf '%s' "$OUT" | jq -r .status)" 'a partial line was returned'
+  printf 'tial\n' >> "$STATUS"
+  OUT=$(wait_json 20 "$PREFIX1" 3) || fail "a completed-line wait failed"
+  assert_equals 'working [at=2]: partial' "$(printf '%s' "$OUT" | jq -r .delta.payload_b64 | base64 -d)" 'the completed line is wrong'
+
+  # continuity break
+  OUT=$(wait_json 20 "$(sha 'something else\n')" 3) || fail "a continuity wait failed"
+  assert_equals continuity-broken "$(printf '%s' "$OUT" | jq -r .status)" 'a changed prefix did not break continuity'
+  assert_equals prefix-changed "$(printf '%s' "$OUT" | jq -r .delta.reason)" 'the continuity reason is wrong'
+  printf 'short\n' > "$STATUS"
+  OUT=$(wait_json 20 "$PREFIX1" 3) || fail "a truncation wait failed"
+  assert_equals truncated "$(printf '%s' "$OUT" | jq -r .delta.reason)" 'a shortened log did not report truncated'
+  rm -f "$STATUS"
+  OUT=$(wait_json 20 "$PREFIX1" 3) || fail "a missing-log wait failed"
+  assert_equals missing "$(printf '%s' "$OUT" | jq -r .delta.reason)" 'a vanished log did not report missing'
+
+  # snapshot: report, busy state, turn-ended stamp, acknowledgements
+  OUT=$(wait_json 0 "$EMPTY_SHA" 0)
+  SNAP=$(printf '%s' "$OUT" | jq -r .snapshot_sha)
+  [ -n "$SNAP" ] && [ "$SNAP" != null ] || fail "no snapshot hash was reported"
+  OUT=$(wait_json 0 "$EMPTY_SHA" 0 "$SNAP") || fail "a wait with an unchanged snapshot failed"
+  assert_equals idle "$(printf '%s' "$OUT" | jq -r .status)" 'an unchanged snapshot did not stay idle'
+  printf 'busy 3\n' > "$W/state/t1.busy-state"
+  OUT=$(wait_json 0 "$EMPTY_SHA" 3 "$SNAP") || fail "a busy-state wait failed"
+  assert_equals snapshot "$(printf '%s' "$OUT" | jq -r .status)" 'a busy-state change did not return at once'
+  assert_equals '"busy 3\n"' "$(printf '%s' "$OUT" | jq -c .busy_state)" 'busy_state did not carry the file contents'
+  SNAP2=$(printf '%s' "$OUT" | jq -r .snapshot_sha)
+  [ "$SNAP2" != "$SNAP" ] || fail "the snapshot hash did not change"
+
+  ( sleep 0.3; : > "$W/state/t1.turn-ended" ) &
+  OUT=$(wait_json 0 "$EMPTY_SHA" 5 "$SNAP2") || fail "a turn-ended wait failed"
+  wait
+  assert_equals snapshot "$(printf '%s' "$OUT" | jq -r .status)" 'a new turn-ended stamp did not wake the wait'
+  STAMP=$(printf '%s' "$OUT" | jq -r .turn_ended)
+  case "$STAMP" in ''|null|*[!0-9]*) fail "turn_ended is not a number: $STAMP" ;; esac
+  SNAP3=$(printf '%s' "$OUT" | jq -r .snapshot_sha)
+
+  mkdir -p "$W/data/t1"
+  printf '# report\n' > "$W/data/t1/report.md"
+  OUT=$(wait_json 0 "$EMPTY_SHA" 3 "$SNAP3") || fail "a report wait failed"
+  assert_equals true "$(printf '%s' "$OUT" | jq -r .report_exists)" 'the report was not reported'
+  SNAP4=$(printf '%s' "$OUT" | jq -r .snapshot_sha)
+
+  printf 'steer' | run_host "$W" inbox-put t1 007.msg >/dev/null || fail "inbox-put for the ack test failed"
+  OUT=$(wait_json 0 "$EMPTY_SHA" 3 "$SNAP4") || fail "an inbox wait failed"
+  assert_equals '[]' "$(printf '%s' "$OUT" | jq -c .acknowledged)" 'a pending record was reported acknowledged'
+  SNAP5=$(printf '%s' "$OUT" | jq -r .snapshot_sha)
+  HOSTREC=$(find "$W/state/t1.inbox" -maxdepth 1 -name '*.msg' | head -1)
+  mv "$HOSTREC" "$W/state/t1.inbox/handled/"
+  OUT=$(wait_json 0 "$EMPTY_SHA" 3 "$SNAP5") || fail "an acknowledgement wait failed"
+  assert_equals '["007.msg"]' "$(printf '%s' "$OUT" | jq -c .acknowledged)" 'the acknowledgement did not use the parent record name'
+  pass "wait reports deltas, continuity breaks, and snapshot changes as one JSON object"
+}
+
+test_bad_wait_arguments() {
+  for args in "t1 x $EMPTY_SHA 0" "t1 0 nothex 0" "t1 0 $EMPTY_SHA 301" "../t1 0 $EMPTY_SHA 0" "t1 0 $EMPTY_SHA"; do
+    # shellcheck disable=SC2086
+    OUT=$(run_host "$W" wait $args 2>&1); RC=$?
+    [ "$RC" -ne 0 ] || fail "wait accepted: $args"
+  done
+  pass "wait refuses malformed arguments"
+}
+
+fm_test_run test_refusal_without_the_marker test_setup test_doctor test_sync_code test_ensure_project test_inbox_put test_wait test_bad_wait_arguments
