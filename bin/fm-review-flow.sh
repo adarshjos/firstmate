@@ -318,9 +318,13 @@ EOF
 # --- stages ------------------------------------------------------------------
 
 stage_simplify() {
-  local line changed
+  local line changed numstat
   [ "$(rec_get simplify status)" = pass ] && { say "simplify already passed"; return 0; }
-  changed=$(git diff --numstat --no-renames "$BASE_REF"...HEAD | awk '$1 != "-" { n += $1 + $2 } END { print n + 0 }')
+  if numstat=$(git diff --numstat --no-renames "$BASE_REF"...HEAD 2> /dev/null); then
+    changed=$(printf '%s\n' "$numstat" | awk '$1 != "-" { n += $1 + $2 } END { print n + 0 }')
+  else
+    changed=$SIMPLIFY_MIN_LINES
+  fi
   if [ "$changed" -lt "$SIMPLIFY_MIN_LINES" ]; then
     write_record simplify skipped "$changed changed lines, under review.simplify_min_lines $SIMPLIFY_MIN_LINES"
     return 0
