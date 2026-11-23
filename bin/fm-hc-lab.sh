@@ -267,14 +267,14 @@ fm_hclab_machine_add() { # <session> <machine> <remote-session> <via>
     fm_hclab_error "could not add machine '$machine' to lab core '$name'"
     return 1
   }
-  printf '%s\n' "$remote" > "$(fm_hclab_machine_session_path "$name" "$machine")" || return 1
-  if ! snap=$(fm_hclab_vm_default_list "$name" "$machine") || [ -z "$snap" ]; then
-    fm_hclab_error "could not read the machine's default session terminals; removing machine '$machine'"
+  if ! printf '%s\n' "$remote" > "$(fm_hclab_machine_session_path "$name" "$machine")" \
+    || ! snap=$(fm_hclab_vm_default_list "$name" "$machine") || [ -z "$snap" ] \
+    || ! printf '%s\n' "$snap" > "$(fm_hclab_machine_tripwire_path "$name" "$machine")"; then
+    fm_hclab_error "could not record the machine's tripwire; removing machine '$machine'"
     fm_hclab_cli "$name" machine rm "$machine" >/dev/null 2>&1 || true
-    rm -f "$(fm_hclab_machine_session_path "$name" "$machine")"
+    rm -f "$(fm_hclab_machine_session_path "$name" "$machine")" "$(fm_hclab_machine_tripwire_path "$name" "$machine")"
     return 1
   fi
-  printf '%s\n' "$snap" > "$(fm_hclab_machine_tripwire_path "$name" "$machine")" || return 1
   printf 'machine %s added to lab core %s (remote session %s)\n' "$machine" "$name" "$remote" >&2
 }
 
@@ -314,7 +314,10 @@ fm_hclab_machine_remove() { # <session> <machine>
   }
   fm_hclab_cli "$name" exec --on "$machine" --timeout 60 --env "HC_SESSION=$remote" -- hc server stop --json >/dev/null 2>&1 || true
   fm_hclab_machine_check "$name" "$machine" || return 1
-  fm_hclab_cli "$name" machine rm "$machine" >/dev/null 2>&1 || true
+  fm_hclab_cli "$name" machine rm "$machine" >/dev/null 2>&1 || {
+    fm_hclab_error "could not remove machine '$machine' from lab core '$name'; keeping records for retry"
+    return 1
+  }
   rm -f "$(fm_hclab_machine_session_path "$name" "$machine")" "$(fm_hclab_machine_tripwire_path "$name" "$machine")"
 }
 

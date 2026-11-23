@@ -25,6 +25,7 @@ case "$*" in
   "server status --json") printf '{"pid":123}\n' ;;
   exec*"hc ls --json") [ "${FAKE_LS_FAIL:-}" = 1 ] && exit 1; cat "$FAKE_VM_LIST" ;;
   machine\ add*) [ "${FAKE_ADD_FAIL:-}" = 1 ] && exit 1; : ;;
+  machine\ rm*) [ "${FAKE_RM_FAIL:-}" = 1 ] && exit 1; : ;;
 esac
 exit 0
 SH
@@ -90,6 +91,11 @@ refuse 'refusing unverified check' env FAKE_LS_FAIL=1 bash "$LAB" machine-check 
 # Teardown refuses while the VM list is changed, keeping the lab for inspection.
 refuse 'MACHINE TRIPWIRE FAILED' bash "$LAB" teardown "$S"
 [ -d "$FM_HC_LAB_DIR/$S" ] || fail 'failed machine tripwire removed the lab'
+
+# A failed machine rm keeps the records so removal can be retried.
+printf '{"terminals":[{"id":"t3"}]}\n' > "$FAKE_VM_LIST"
+refuse 'keeping records for retry' env FAKE_RM_FAIL=1 bash "$LAB" teardown "$S"
+[ -f "$FM_HC_LAB_DIR/$S/machines/vm.session" ] || fail 'failed machine rm dropped the record'
 
 # Restored list: teardown stops only the recorded lab session on the machine.
 printf '{"terminals":[{"id":"t3"}]}\n' > "$FAKE_VM_LIST"
