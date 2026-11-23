@@ -82,6 +82,14 @@ test_bad_review_rounds_refuses() {
     "$(variant bad-rounds '.review.pr_agent_max_rounds = "three"')" "pr_agent_max_rounds"
 }
 
+test_simplify_min_lines_validation() {
+  accepts "simplify_min_lines 0 validates" "$(variant simplify-zero '.review.simplify_min_lines = 0')"
+  accepts "simplify_min_lines 60 validates" "$(variant simplify-sixty '.review.simplify_min_lines = 60')"
+  refuses "string simplify_min_lines refuses" "$(variant simplify-str '.review.simplify_min_lines = "many"')" "review.simplify_min_lines"
+  refuses "negative simplify_min_lines refuses" "$(variant simplify-neg '.review.simplify_min_lines = -1')" "review.simplify_min_lines"
+  refuses "fractional simplify_min_lines refuses" "$(variant simplify-frac '.review.simplify_min_lines = 1.5')" "review.simplify_min_lines"
+}
+
 test_bad_risk_paths_refuse() {
   refuses "non-list safety_paths refuses" \
     "$(variant bad-safety '.review.safety_paths = "bin/"')" "review.safety_paths"
@@ -208,6 +216,7 @@ fm_test_run \
   test_stage_without_roles_key_refuses \
   test_rule_with_unknown_role_refuses \
   test_bad_review_rounds_refuses \
+  test_simplify_min_lines_validation \
   test_bad_risk_paths_refuse \
   test_bad_test_map_refuses \
   test_risk_paths_are_optional \

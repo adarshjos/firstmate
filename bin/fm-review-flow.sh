@@ -17,6 +17,9 @@
 #              instruction for the worker and waits for data/<id>/review-flow/
 #              simplify.done, a file the worker writes with one line saying what
 #              the simplifier changed. The first line becomes the record's detail.
+#              A diff from the base that changes fewer lines (added plus deleted)
+#              than review.simplify_min_lines (default 60, 0 always runs it)
+#              records skipped and the flow continues.
 #   tests      Iteration run: only the tests that map to the files the diff
 #              changes. tests/<x>.test.sh maps to itself and bin/<x>.sh to
 #              tests/<x>.test.sh, when that file exists. review.test_map in the
@@ -224,6 +227,7 @@ gateway_down() {  # <text>
 # --- policy ------------------------------------------------------------------
 
 MAX_ROUNDS=2
+SIMPLIFY_MIN_LINES=60
 SAFETY_PATHS=''
 HIGH_RISK_PATHS=''
 TEST_MAP=''
@@ -238,12 +242,14 @@ load_policy() {
         while IFS="$tab" read -r kind a b; do
           case "$kind" in
             R) MAX_ROUNDS=$a ;;
+            L) SIMPLIFY_MIN_LINES=$a ;;
             S) extra="$extra$a"$'\n' ;;
             M) TEST_MAP="$TEST_MAP$a$tab$b"$'\n' ;;
             H) HIGH_RISK_PATHS="$HIGH_RISK_PATHS$a"$'\n' ;;
           esac
         done <<EOF
 $(printf '%s' "$out" | jq -r '"R\t\(.pr_agent_max_rounds // 2)",
+  "L\t\(.simplify_min_lines // 60)",
   ((.safety_paths // [])[] | "S\t\(.)"),
   ((.test_map // {}) | to_entries[] | "M\t\(.key)\t\(.value | join(" "))"),
   ((.high_risk_paths // [])[] | "H\t\(.)")')
@@ -312,8 +318,13 @@ EOF
 # --- stages ------------------------------------------------------------------
 
 stage_simplify() {
-  local line
+  local line changed
   [ "$(rec_get simplify status)" = pass ] && { say "simplify already passed"; return 0; }
+  changed=$(git diff --numstat --no-renames "$BASE_REF"...HEAD | awk '$1 != "-" { n += $1 + $2 } END { print n + 0 }')
+  if [ "$changed" -lt "$SIMPLIFY_MIN_LINES" ]; then
+    write_record simplify skipped "$changed changed lines, under review.simplify_min_lines $SIMPLIFY_MIN_LINES"
+    return 0
+  fi
   if ! wait_until "$WAIT" test -s "$MARKER"; then
     write_record simplify waiting "waiting for $MARKER"
     cat <<EOF

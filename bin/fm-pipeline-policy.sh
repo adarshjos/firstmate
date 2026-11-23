@@ -20,7 +20,10 @@
 #   modes        name -> non-empty list of stage names.
 #   stages       name -> {roles, optional?, blind?}; roles is non-empty and
 #                every listed role, optional ones included, is defined.
-#   review       pr_agent_max_rounds (integer >= 1), high_risk_paths and
+#   review       pr_agent_max_rounds (integer >= 1), simplify_min_lines
+#                (integer >= 0; bin/fm-review-flow.sh skips simplify for a diff
+#                that changes fewer lines, default 60, 0 always runs it),
+#                high_risk_paths and
 #                safety_paths (lists of path patterns that bin/fm-review-flow.sh
 #                reads; both optional), and test_map (path pattern -> list of
 #                test files; optional).
@@ -120,6 +123,8 @@ def count: type == "number" and . == floor and . >= 0;
           (if ($v | has("safety_paths")) and (($v.safety_paths | strs) | not) then "review.safety_paths must be a list of non-empty path patterns" else empty end),
           (if ($v | has("test_map")) and (($v.test_map | type == "object" and all($v.test_map[]; strs)) | not)
            then "review.test_map must map path patterns to lists of test file paths" else empty end),
+          (if ($v | has("simplify_min_lines")) and (($v.simplify_min_lines | count) | not)
+           then "review.simplify_min_lines must be an integer of at least 0" else empty end),
           (if ($v | has("pr_agent_max_rounds")) and (($v.pr_agent_max_rounds | count and . >= 1) | not)
            then "review.pr_agent_max_rounds must be an integer of at least 1" else empty end)),
 

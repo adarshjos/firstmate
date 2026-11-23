@@ -18,7 +18,7 @@ export FM_REVIEW_POLL_SECS=1
 # new_world <name> <changed-path> [policy-json]: repo on branch fm/t1 with one
 # committed change, FM_HOME with a meta and policy, and the fake review scripts.
 new_world() {
-  local f name=$1 changed=$2 policy=${3:-'{"review":{"pr_agent_max_rounds":2,"safety_paths":["lib/"],"high_risk_paths":["bin/","lib/"]}}'}
+  local f name=$1 changed=$2 policy=${3:-'{"review":{"simplify_min_lines":0,"pr_agent_max_rounds":2,"safety_paths":["lib/"],"high_risk_paths":["bin/","lib/"]}}'}
   W="$TMP_ROOT/$name"
   REPO="$W/repo"
   FM_HOME="$W/home"
@@ -114,6 +114,51 @@ commit_fix() {
 }
 expect_rc() {  # <name> <want>
   [ "$RC" -eq "$2" ] || fail "$1: expected exit $2, got $RC: $OUT"
+}
+
+test_small_diff_skips_simplify() {
+  new_world simplify-small docs/a.md '{"review":{"simplify_min_lines":5}}'
+  run_flow
+  expect_rc "small diff" 0
+  [ "$(rec simplify .status)" = skipped ] || fail "simplify should be skipped for a small diff"
+  assert_contains "$(rec simplify .detail)" "1 changed lines"
+  assert_contains "$(rec simplify .detail)" "review.simplify_min_lines 5"
+  pass "a diff under review.simplify_min_lines skips simplify and continues"
+}
+
+test_large_diff_waits_for_simplify() {
+  new_world simplify-large docs/a.md '{"review":{"simplify_min_lines":5}}'
+  printf '1\n2\n3\n4\n5\n6\n' > "$REPO/docs/b.md"
+  git -C "$REPO" add -A && git -C "$REPO" commit -qm "more lines"
+  run_flow
+  expect_rc "large diff" 3
+  [ "$(rec simplify .status)" = waiting ] || fail "simplify should wait for a diff at the threshold"
+  pass "a diff at review.simplify_min_lines still waits for the marker"
+}
+
+test_zero_threshold_always_runs_simplify() {
+  new_world simplify-zero docs/a.md '{"review":{"simplify_min_lines":0}}'
+  run_flow
+  expect_rc "threshold 0" 3
+  [ "$(rec simplify .status)" = waiting ] || fail "threshold 0 should always run simplify"
+  pass "review.simplify_min_lines 0 always runs simplify"
+}
+
+test_default_threshold_skips_small_diff() {
+  new_world simplify-default docs/a.md '{"review":{}}'
+  run_flow
+  expect_rc "default threshold" 0
+  [ "$(rec simplify .status)" = skipped ] || fail "default threshold should skip a one-line diff"
+  assert_contains "$(rec simplify .detail)" "review.simplify_min_lines 60"
+  pass "the default threshold is 60 lines"
+}
+
+test_invalid_simplify_threshold_stops_the_flow() {
+  new_world simplify-bad docs/a.md '{"review":{"simplify_min_lines":"many"}}'
+  run_flow
+  expect_rc "invalid threshold" 2
+  assert_contains "$OUT" "simplify_min_lines"
+  pass "an invalid review.simplify_min_lines stops the flow with exit 2"
 }
 
 test_simplify_waits_for_the_marker() {
@@ -283,7 +328,7 @@ test_round_cap_holds() {
 }
 
 test_cap_of_one_skips_round_two() {
-  new_world cap-one docs/a.md '{"review":{"pr_agent_max_rounds":1}}'
+  new_world cap-one docs/a.md '{"review":{"simplify_min_lines":0,"pr_agent_max_rounds":1}}'
   improve_with bin/fm-thing.sh
   simplify_done
   run_flow
@@ -509,6 +554,11 @@ test_usage_errors() {
 }
 
 fm_test_run \
+  test_small_diff_skips_simplify \
+  test_large_diff_waits_for_simplify \
+  test_zero_threshold_always_runs_simplify \
+  test_default_threshold_skips_small_diff \
+  test_invalid_simplify_threshold_stops_the_flow \
   test_simplify_waits_for_the_marker \
   test_simplify_wait_option_polls \
   test_failing_mapped_test_stops_the_flow \
