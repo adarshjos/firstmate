@@ -2622,6 +2622,18 @@ reap_task_backend_process_group() {  # <label>
   fi
 }
 
+# teardown_pause <secs>: the grace gap after TERM. On hc the endpoint is still
+# live here, so the wait blocks in `hc wait` and wakes early when it reports an
+# exit; elsewhere, or on a core without terminal.wait, it is a plain sleep. The
+# re-scan after it, not the wake, decides what is still alive.
+teardown_pause() {  # <secs>
+  if [ "$BACKEND" = hc ] && declare -F fm_backend_hc_pause >/dev/null 2>&1; then
+    fm_backend_hc_pause "$T" "$1"
+  else
+    sleep "$1"
+  fi
+}
+
 # Reap every process rooted (by cwd) under this task's own worktree or tasktmp
 # - both unique per task and never shared - before either is removed. TERM
 # first, then KILL after a short grace period for anything still alive; a
@@ -2681,7 +2693,7 @@ EOF
         kill -TERM "$pid" 2>/dev/null || true
       fi
     done
-    sleep 1
+    teardown_pause 1
     if ! task_pids_under_roots "$@"; then
       echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
       return 1
