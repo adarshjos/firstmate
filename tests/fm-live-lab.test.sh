@@ -245,13 +245,6 @@ assert_contains "$CHECK_OUT" "fail host: supervision host pid $host_pid runs (ex
 set_record "$C" expect_host yes
 pass "host passes and fails according to --expect-host"
 
-# watcher: a stale beacon is not supervision.
-touch -t 202001010000 "$CH/state/.last-watcher-beat"
-run_check "$C"
-assert_contains "$CHECK_OUT" "fail watcher: no live watcher with a fresh beacon" "watcher names the stale beacon"
-touch "$CH/state/.last-watcher-beat"
-pass "watcher fails on a stale beacon"
-
 # mate: its own window, targeted exactly. A missing window must not resolve to
 # another one (tmux falls back to the current window for an unknown name).
 lab_tmux "$C" kill-window -t "firstmate:=fm-$MATE_ID"

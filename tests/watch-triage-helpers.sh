@@ -111,19 +111,6 @@ file_mtime() {
   if [ "$(uname)" = Darwin ]; then stat -f %m "$1" 2>/dev/null; else stat -c %Y "$1" 2>/dev/null; fi
 }
 
-# Set <file>'s mtime to exactly <epoch> seconds, for aging a busy-turn marker by
-# a precise amount (touch -t takes a local-time stamp, not an epoch, on both
-# platforms, so convert via BSD `date -r` or GNU `date -d @`).
-set_mtime() {  # <epoch> <file>
-  local epoch=$1 f=$2 stamp
-  if stamp=$(date -r "$epoch" +%Y%m%d%H%M.%S 2>/dev/null); then
-    touch -t "$stamp" "$f"
-  else
-    stamp=$(date -d "@$epoch" +%Y%m%d%H%M.%S)
-    touch -t "$stamp" "$f"
-  fi
-}
-
 # Signature a primed .seen-* marker must hold so the per-poll signal scan does not
 # fire on a pre-existing status (mirrors fm-watch.sh's stat_sig exactly).
 seen_sig() {
@@ -204,43 +191,6 @@ wedge_threshold_round() {  # <state> <fakebin> <out> <capture> <window> <verdict
   done
   reap "$pid"
   return 0
-}
-
-# A lane already stably stale at its recorded hash - exactly where
-# wedge_timer_check owns the pane. <status-log> is the WHOLE log, so a case can
-# supply the multi-line history a decision fold actually reads; <status-age>
-# backdates the file so a case can put the bounded recheck cadence in or out of
-# reach. <wedge-timer-age>, when given, pre-arms this key's wedge timer at that
-# age: a log whose last line is captain-relevant (a `needs-decision:` escalation
-# is) routes through the overridden-terminal-status branch, which reaches
-# wedge_timer_check only for a hash whose timer is already running, so a case on
-# that path must arm it rather than assume the plain non-terminal route.
-wedge_threshold_fixture() {  # <name> <status-log> <status-age-secs> [<wedge-timer-age-secs>]
-  local name=$1 log=$2 age=$3 timer=${4-} dir state statusf window key text back
-  dir=$(make_case "$name"); state="$dir/state"
-  window="test:fm-wedge"
-  statusf="$state/wedge.status"
-  text='waiting at the gate'
-  printf '%s' "$text" > "$dir/pane.txt"
-  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/wedge.meta"
-  printf '%s\n' "$log" > "$statusf"
-  back=$(( $(date +%s) - age ))
-  set_mtime "$back" "$statusf"
-  printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-wedge_status"
-  key=$(watch_window_key "$window")
-  printf '%s' "$(hash_text "$text")" > "$state/.hash-$key"
-  printf '1\n' > "$state/.count-$key"
-  # Already surfaced once, as it is after the supervision turn that handled the
-  # first sight: the suppressor holds this exact hash, so every further poll goes
-  # straight to the wedge timer.
-  printf '%s' "$(hash_text "$text")" > "$state/.stale-$key"
-  if [ -n "$timer" ]; then
-    printf '%s\n' "$(( $(date +%s) - timer ))" > "$state/.stale-since-$key"
-  fi
-  # An UNCONFIGURED home: the config dir exists and is empty, so every case here
-  # starts with the parked-gate wait evidence off and has to arm it deliberately.
-  mkdir -p "$dir/config"
-  printf '%s\n' "$dir"
 }
 
 wedge_stale_wakes() {  # <state> <window>

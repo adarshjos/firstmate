@@ -20,10 +20,10 @@ LAB=$(cd "$LAB" && pwd -P)
 SOCKET="$LAB/gateway.sock"
 mkdir -p "$LAB/home" "$LAB/state" "$LAB/locks"
 [ -f "$PROFILE_HOME/config.yaml" ] || fail "throwaway profile $PROFILE_HOME is not prepared"
-cp -p "$PROFILE_HOME/config.yaml" "$LAB/config.yaml"
+cp "$PROFILE_HOME/config.yaml" "$LAB/config.yaml"
 cleanup() {
   tmux -S "$SOCKET" kill-server >/dev/null 2>&1 || true
-  cp -p "$LAB/config.yaml" "$PROFILE_HOME/config.yaml"
+  cp "$LAB/config.yaml" "$PROFILE_HOME/config.yaml"
   rm -rf "$LAB"
 }
 trap cleanup EXIT

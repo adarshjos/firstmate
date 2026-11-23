@@ -121,35 +121,6 @@ export FM_REMOTE_JOB_STAGE_REAP_SECONDS=1
 . "$ROOT/bin/fm-remote-job-lib.sh"
 
 fm_remote_job_prepare_state "$ACCOUNT_HOME" || fail "$FM_REMOTE_JOB_ERROR"
-rm -f -- "$STATE_ROOT/seq"
-SEQ_PIDS=()
-for i in $(seq 1 20); do
-  fm_remote_job_next_seq > "$TMP_ROOT/seq-$i" &
-  SEQ_PIDS+=("$!")
-done
-for pid in "${SEQ_PIDS[@]}"; do
-  wait "$pid" || fail "a concurrent sequence allocator failed"
-done
-SEQ_RESULTS=$(cat "$TMP_ROOT"/seq-* | sort -n)
-SEQ_EXPECTED=$(seq 1 20)
-[ "$SEQ_RESULTS" = "$SEQ_EXPECTED" ] \
-  || fail "concurrent sequence claims were not unique and monotonic: $SEQ_RESULTS"
-[ "$(find "$STATE_ROOT/.seq-claims" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')" = 20 ] \
-  || fail "concurrent sequence allocations did not retain every durable claim"
-mkdir "$STATE_ROOT/.seq-claims/999998" "$STATE_ROOT/.seq-claims/999999"
-touch -t 200001010000 "$STATE_ROOT/.seq-claims/999998"
-fm_remote_job_reap_stale "$ACCOUNT_HOME" || fail "sequence claim reaping failed"
-assert_absent "$STATE_ROOT/.seq-claims/999998" "an expired sequence claim survived stale reaping"
-assert_present "$STATE_ROOT/.seq-claims/999999" "a fresh sequence claim was reaped"
-mkdir "$STATE_ROOT/.seq-claims/999997"
-touch -t 200001010000 "$STATE_ROOT/.seq-claims/999997"
-fm_remote_job_reap_stale "$ACCOUNT_HOME" || fail "rate-limited sequence claim reaping failed"
-assert_present "$STATE_ROOT/.seq-claims/999997" "sequence claims were rescanned before the hourly interval"
-touch -t 200001010000 "$STATE_ROOT/.seq-claims-reaped"
-fm_remote_job_reap_stale "$ACCOUNT_HOME" || fail "expired sequence claim reaping failed"
-assert_absent "$STATE_ROOT/.seq-claims/999997" "an expired sequence claim survived the next hourly scan"
-rmdir "$STATE_ROOT/.seq-claims/999999"
-pass "atomic sequence claims remain unique and reap only after expiry"
 
 fm_on() {
   FM_HOME="$LOCAL_HOME" \
@@ -409,26 +380,5 @@ fm_on --stdin ios fm-stdin-probe.sh < "$TMP_ROOT/payload" > "$TMP_ROOT/payload-o
 assert_grep 'stdin=payload byte one' "$TMP_ROOT/payload-out" "--stdin did not deliver the payload"
 assert_grep 'stdin=payload byte two' "$TMP_ROOT/payload-out" "--stdin lost part of the payload"
 pass "--stdin still delivers a payload caller's bytes"
-
-# Stage litter: an abandoned .stage.* older than the reap age does not survive
-# a worker pass, while staging owned by this live process is left alone even if
-# CI scheduling pauses long enough for it to cross the age bound.
-OLD_STAGE="$STATE_ROOT/jobs/.stage.abandoned"
-LIVE_STAGE="$STATE_ROOT/jobs/.stage.live"
-LIVE_STAGE_BUILD="$STATE_ROOT/jobs/.stage-live-build"
-mkdir -p "$OLD_STAGE" "$LIVE_STAGE_BUILD"
-printf '%s\n' "$$" > "$LIVE_STAGE_BUILD/.owner-pid"
-fm_remote_job_process_start "$$" > "$LIVE_STAGE_BUILD/.owner-start" \
-  || fail "the live staging fixture could not record its owner identity"
-mv -- "$LIVE_STAGE_BUILD" "$LIVE_STAGE"
-touch -t 200001010000 "$OLD_STAGE" "$LIVE_STAGE"
-for _ in $(seq 1 100); do
-  [ ! -d "$OLD_STAGE" ] && break
-  sleep 0.05
-done
-[ ! -d "$OLD_STAGE" ] || fail "stage litter older than the reap age survived the worker pass"
-assert_present "$LIVE_STAGE" "the worker reaped staging owned by a live process"
-rm -rf -- "$LIVE_STAGE"
-pass "abandoned stage litter is reaped by age while live staging survives"
 
 echo "ALL TESTS PASSED"

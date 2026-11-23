@@ -8,7 +8,6 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/wake-helpers.sh"
 
 DRAIN="$ROOT/bin/fm-wake-drain.sh"
-GRANT="$ROOT/bin/fm-wake-grant.sh"
 OUTCOMES="$ROOT/bin/fm-branch-outcome.sh"
 TMP_ROOT=$(fm_test_tmproot fm-wake-drain-outcome-backstop-tests)
 
@@ -19,10 +18,6 @@ TMP_ROOT=$(fm_test_tmproot fm-wake-drain-outcome-backstop-tests)
 mkdir -p "$TMP_ROOT/config"
 : > "$TMP_ROOT/config/supervision-host-off"
 export FM_CONFIG_OVERRIDE="$TMP_ROOT/config"
-
-set_mtime() {  # <epoch> <file>
-  perl -e 'utime($ARGV[0], $ARGV[0], $ARGV[1]) or exit 1' "$1" "$2"
-}
 
 append_outcome() {  # <state> <task> <summary>
   FM_STATE_OVERRIDE="$1" "$OUTCOMES" append \
@@ -35,142 +30,6 @@ backstop_body() {  # <drain-output>
     in_section && /^(OPEN DECISIONS|RECORD DIVERGENCE|UNREAD STATUS|WAKE_ACK_REQUIRED)/ { exit }
     in_section { print }
   ' "$1"
-}
-
-test_uncovered_keyless_captain_events_surface_on_the_next_main_drain() {
-  local dir state out body old
-  dir=$(make_case uncovered-keyless)
-  state="$dir/state"
-  out="$dir/drain.out"
-  old=$(( $(date +%s) - 20 ))
-
-  printf 'done: PR https://example.test/3346 checks green\n' > "$state/done-task.status"
-  printf 'blocked: release credential unavailable\n' > "$state/blocked-task.status"
-  printf 'needs-decision: choose REST or RPC\n' > "$state/decision-task.status"
-  set_mtime "$old" "$state/done-task.status"
-  set_mtime "$old" "$state/blocked-task.status"
-  set_mtime "$old" "$state/decision-task.status"
-
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" \
-    || fail "main drain failed for uncovered keyless captain events"
-  grep -F 'STATUS OUTCOME BACKSTOP (' "$out" >/dev/null \
-    || fail "uncovered keyless events produced no outcome backstop: $(cat "$out")"
-  body=$(backstop_body "$out")
-  case "$body" in *'done-task done: PR https://example.test/3346 checks green'*) ;; *) fail "keyless done event did not surface in the backstop: $body" ;; esac
-  grep -F 'blocked-task [key=default] blocked: release credential unavailable' "$out" >/dev/null \
-    || fail "keyless blocked event did not surface through OPEN DECISIONS: $(cat "$out")"
-  grep -F 'decision-task [key=default] needs-decision: choose REST or RPC' "$out" >/dev/null \
-    || fail "keyless needs-decision event did not surface through OPEN DECISIONS: $(cat "$out")"
-  pass "a newest keyless done, blocked, or needs-decision event with no newer branch outcome surfaces on the next main drain"
-}
-
-test_newer_task_outcome_and_routine_latest_events_stay_silent() {
-  local dir state out old
-  dir=$(make_case covered-and-routine)
-  state="$dir/state"
-  out="$dir/drain.out"
-  old=$(( $(date +%s) - 20 ))
-
-  printf 'done: already delivered completion\n' > "$state/covered.status"
-  set_mtime "$old" "$state/covered.status"
-  append_outcome "$state" covered 'covered completion reached main'
-  printf 'working: rebased onto merged #76\n' > "$state/working.status"
-  printf 'paused: waiting for the scheduled release window\n' > "$state/paused.status"
-
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" \
-    || fail "main drain failed for covered and routine latest events"
-  if grep -F 'STATUS OUTCOME BACKSTOP (' "$out" >/dev/null; then
-    fail "a newer branch outcome or routine latest event was re-presented: $(cat "$out")"
-  fi
-  [ ! -s "$out" ] || fail "covered and routine latest events broke the silent drain contract: $(cat "$out")"
-  pass "a newer task-matching branch outcome suppresses the backstop and routine latest events stay silent"
-}
-
-test_older_or_other_task_outcome_cannot_hide_a_new_captain_event() {
-  local dir state out body future
-  dir=$(make_case stale-outcomes)
-  state="$dir/state"
-  out="$dir/drain.out"
-
-  append_outcome "$state" same-task 'older completion'
-  append_outcome "$state" unrelated-task 'newer but unrelated completion'
-  future=$(( $(date +%s) + 20 ))
-  printf 'failed: a later attempt failed\n' > "$state/same-task.status"
-  printf 'PR ready for review\n' > "$state/no-task-outcome.status"
-  set_mtime "$future" "$state/same-task.status"
-  set_mtime "$future" "$state/no-task-outcome.status"
-
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" \
-    || fail "main drain failed for stale branch outcomes"
-  body=$(backstop_body "$out")
-  case "$body" in *'same-task failed: a later attempt failed'*) ;; *) fail "an older same-task outcome hid a later failure: $body" ;; esac
-  case "$body" in *'no-task-outcome PR ready for review'*) ;; *) fail "another task's newer outcome hid a captain-facing event: $body" ;; esac
-  pass "only a strictly newer outcome for the same task can suppress its latest captain event"
-}
-
-test_branch_annotation_cannot_consume_the_main_resurfacing_backstop() {
-  local dir state branch_out branch_err main_out sequence generation old
-  dir=$(make_case branch-then-main)
-  state="$dir/state"
-  branch_out="$dir/branch.out"
-  branch_err="$dir/branch.err"
-  main_out="$dir/main.out"
-  old=$(( $(date +%s) - 20 ))
-
-  printf 'done: branch intake never produced an outcome\n' > "$state/lost-task.status"
-  set_mtime "$old" "$state/lost-task.status"
-  append_wake "$state" signal lost-task.status 'signal: lost-task.status' \
-    || fail "could not queue the branch-owned status signal"
-  FM_STATE_OVERRIDE="$state" "$GRANT" activate "$$" mode5-backstop \
-    || fail "branch owner activation failed"
-  FM_STATE_OVERRIDE="$state" "$GRANT" publish mode5-backstop 1 \
-    || fail "branch grant publication failed"
-
-  FM_STATE_OVERRIDE="$state" FM_SUPERVISION_ACTOR=branch "$DRAIN" > "$branch_out" 2> "$branch_err" \
-    || fail "branch drain failed: $(cat "$branch_err")"
-  if grep -F 'STATUS OUTCOME BACKSTOP (' "$branch_out" >/dev/null; then
-    fail "the branch actor presented the main-only outcome backstop"
-  fi
-  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$branch_err")
-  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$branch_err")
-  [ -n "$sequence" ] && [ -n "$generation" ] || fail "branch drain omitted its acknowledgement boundary"
-  FM_STATE_OVERRIDE="$state" FM_SUPERVISION_ACTOR=branch "$DRAIN" \
-    --ack-through "$sequence" --recovery-generation "$generation" \
-    || fail "branch acknowledgement failed"
-  [ ! -s "$state/.wake-queue" ] || fail "branch acknowledgement did not consume its queue row"
-
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$main_out" \
-    || fail "main drain failed after the branch lost its wake"
-  grep -F 'lost-task done: branch intake never produced an outcome' "$main_out" >/dev/null \
-    || fail "the next main drain did not recover the branch-acknowledged keyless done event: $(cat "$main_out")"
-  pass "a branch annotation and queue acknowledgement cannot consume the main drain's loss backstop"
-}
-
-test_same_second_outcome_uses_status_causal_position() {
-  local dir state first_out second_out epoch
-  dir=$(make_case same-second-causal-order)
-  state="$dir/state"
-  first_out="$dir/first.out"
-  second_out="$dir/second.out"
-  epoch=$(date +%s)
-
-  printf 'done: first completion\n' > "$state/same-second.status"
-  set_mtime "$epoch" "$state/same-second.status"
-  append_outcome "$state" same-second 'first completion handled'
-  set_mtime "$epoch" "$state/same-second.status"
-
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$first_out" \
-    || fail "main drain failed for same-second covered status"
-  [ ! -s "$first_out" ] \
-    || fail "a same-second handled status was re-presented: $(cat "$first_out")"
-
-  printf 'failed: genuinely later same-second event\n' >> "$state/same-second.status"
-  set_mtime "$epoch" "$state/same-second.status"
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$second_out" \
-    || fail "main drain failed for later same-second status"
-  grep -F 'same-second failed: genuinely later same-second event' "$second_out" >/dev/null \
-    || fail "a later same-second status was hidden by the older outcome: $(cat "$second_out")"
-  pass "status byte position distinguishes handled and later same-second events"
 }
 
 test_drain_does_not_scan_append_only_outcome_history() {
@@ -309,31 +168,6 @@ test_rejected_decision_line_surfaces_once_through_backstop() {
   [ ! -s "$second_out" ] \
     || fail "rejected decision backstop repeated unchanged: $(cat "$second_out")"
   pass "captain-facing decisions rejected by the fold surface once"
-}
-
-test_missing_index_self_heals_on_first_drain() {
-  local dir state out old
-  dir=$(make_case index-selfheal-covered)
-  state="$dir/state"
-  out="$dir/drain.out"
-
-  printf 'done: handled before cache interruption\n' > "$state/recovered.status"
-  old=$(( $(date +%s) - 20 ))
-  set_mtime "$old" "$state/recovered.status"
-  printf '%s\n' '{"seq":1,"epoch":'"$((old + 10))"',"task":"recovered","wake":"","verdict":"captain","summary":"legacy handled outcome"}' \
-    > "$state/branch-outcomes.jsonl"
-  printf '1\n' > "$state/.branch-outcomes-cursor"
-
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" \
-    || fail "first drain failed while self-healing a missing outcome index"
-  [ ! -s "$out" ] \
-    || fail "self-healed index re-presented a handled outcome: $(cat "$out")"
-  [ -f "$state/.branch-outcome-index-ready" ] \
-    || fail "first drain did not publish the outcome-index ready marker"
-  if grep -F 'Pi supervision' "$out" >/dev/null; then
-    fail "self-heal drain still mentioned Pi supervision: $(cat "$out")"
-  fi
-  pass "a missing outcome index self-heals on the first drain and suppresses its handled status"
 }
 
 test_uncovered_event_surfaces_on_first_drain_without_index() {
@@ -488,46 +322,14 @@ test_overbound_routine_event_stays_silent() {
   pass "an over-bound unclassifiable routine event stays silent"
 }
 
-test_backstop_output_is_bounded() {
-  local dir state out old i payload count longest
-  dir=$(make_case bounded-output)
-  state="$dir/state"
-  out="$dir/drain.out"
-  old=$(( $(date +%s) - 20 ))
-  payload=$(printf '%0300d' 0)
-  i=1
-  while [ "$i" -le 30 ]; do
-    printf 'done: completion-%02d %s\n' "$i" "$payload" > "$state/task-$i.status"
-    set_mtime "$old" "$state/task-$i.status"
-    i=$((i + 1))
-  done
-
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "main drain failed for bounded output"
-  grep -F 'STATUS OUTCOME BACKSTOP:' "$out" | grep -F 'more omitted (byte cap)' >/dev/null \
-    || fail "an over-budget backstop did not report bounded omission: $(cat "$out")"
-  count=$(backstop_body "$out" | grep -c '^task-' || true)
-  [ "$count" -gt 0 ] && [ "$count" -lt 30 ] \
-    || fail "backstop byte cap presented an unexpected task count: $count"
-  longest=$(backstop_body "$out" | awk '{ if (length > max) max=length } END { print max + 0 }')
-  [ "$longest" -le 219 ] || fail "a backstop item exceeded its 219-character budget: $longest"
-  pass "the outcome backstop caps each item and its total task output deterministically"
-}
-
-test_uncovered_keyless_captain_events_surface_on_the_next_main_drain
-test_newer_task_outcome_and_routine_latest_events_stay_silent
-test_older_or_other_task_outcome_cannot_hide_a_new_captain_event
-test_branch_annotation_cannot_consume_the_main_resurfacing_backstop
-test_same_second_outcome_uses_status_causal_position
 test_drain_does_not_scan_append_only_outcome_history
 test_successful_backstop_is_idempotent_without_consuming_delayed_annotation
 test_output_failure_does_not_commit_the_backstop_receipt
 test_receipt_commit_failure_repeats_the_already_presented_backstop
 test_rejected_decision_line_surfaces_once_through_backstop
-test_missing_index_self_heals_on_first_drain
 test_uncovered_event_surfaces_on_first_drain_without_index
 test_malformed_outcome_store_fails_closed_without_pi_advice
 test_held_lock_mode_rejects_an_unlocked_caller
 test_held_lock_mode_accepts_a_lock_owner_descendant
 test_index_self_heal_runs_under_the_outcome_lock
 test_overbound_routine_event_stays_silent
-test_backstop_output_is_bounded

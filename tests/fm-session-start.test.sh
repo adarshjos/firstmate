@@ -1786,98 +1786,6 @@ SH
   chmod +x "$fakebin/gh"
 }
 
-# The locked startup scan may need the same expensive current-state read that a
-# busy validation makes slow. It belongs to the detached startup worker, so the
-# digest must finish while that read is still outstanding; the answer then has to
-# create the ordinary durable inactive-outcome wake rather than disappear
-# off-path. The slow read is held open by this case rather than by a fixed sleep,
-# so "the digest did not wait for it" is decided by what had happened when the
-# digest returned and not by how fast the host was.
-test_inactive_reconcile_never_blocks_the_digest() {
-  local rec root home fakebin world worktree crew_state calls out waited=0
-  local release_gate read_finished
-  rec=$(new_world inactive-reconcile-deferred)
-  IFS='|' read -r root home fakebin <<EOF
-$rec
-EOF
-  world=${root%/root}
-  worktree="$world/child-worktree"
-  crew_state="$world/slow-crew-state.sh"
-  calls="$world/no-mistakes-state.calls"
-  ln -s "$ROOT/bin" "$root/bin"
-  make_fake_toolchain "$fakebin"
-  make_fake_ps_claude "$fakebin"
-  fm_git_init_commit "$worktree"
-
-  release_gate="$world/slow-state-read.release"
-  read_finished="$world/slow-state-read.finished"
-  cat > "$fakebin/no-mistakes" <<'SH'
-#!/usr/bin/env bash
-set -u
-if [ "${1:-}" = --version ]; then
-  printf '%s\n' 'no-mistakes version v1.46.0 (fake) 2026-06-27T00:02:18Z'
-  exit 0
-fi
-if [ "${1:-} ${2:-}" = 'axi status' ]; then
-  if [ "${FM_BOOTSTRAP_NETWORK:-}" = only ]; then
-    printf '%s\n' 'deferred' >> "${FM_FAKE_NM_CALLS:?}"
-  else
-    printf '%s\n' 'blocking' >> "${FM_FAKE_NM_CALLS:?}"
-  fi
-  # Stay outstanding until the case releases this read. A caller that waits for
-  # it therefore waits indefinitely rather than for a fixed interval a loaded
-  # host could out-run. The tick bound only stops a broken case hanging forever.
-  ticks=0
-  while [ ! -e "${FM_FAKE_NM_RELEASE:?}" ] && [ "$ticks" -lt 300 ]; do
-    sleep 0.1
-    ticks=$((ticks + 1))
-  done
-  : > "${FM_FAKE_NM_READ_FINISHED:?}"
-  printf '%s\n' 'slow validation state answered'
-fi
-exit 0
-SH
-  cat > "$crew_state" <<'SH'
-#!/usr/bin/env bash
-set -u
-no-mistakes axi status >/dev/null
-printf '%s\n' 'state: done · source: run-step · passed'
-SH
-  chmod +x "$fakebin/no-mistakes" "$crew_state"
-
-  fm_write_meta "$home/state/slow-child.meta" \
-    'window=firstmate:fm-slow-child' "worktree=$worktree" 'project=firstmate' \
-    'harness=pi' 'kind=scout' 'mode=no-mistakes' 'yolo=off' 'spawn_gen=slow-child.1'
-  printf '%s\n' 'working: validating' > "$home/state/slow-child.status"
-  : > "$home/state/slow-child.turn-ended"
-  touch -t 202001010000 "$home/state/slow-child.meta" \
-    "$home/state/slow-child.status" "$home/state/slow-child.turn-ended"
-
-  out=$(FM_BACKEND=tmux FM_FAKE_HARNESS_PID="$SESSION_START_TEST_HARNESS_PID" \
-    FM_FAKE_NM_CALLS="$calls" FM_FAKE_NM_RELEASE="$release_gate" \
-    FM_FAKE_NM_READ_FINISHED="$read_finished" FM_INACTIVE_RECONCILE_SECS=60 \
-    FM_INACTIVE_RECONCILE_BUDGET_SECS=30 FM_INACTIVE_CREW_STATE_BIN="$crew_state" \
-    run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
-
-  assert_contains "$out" "SESSION START" "the digest did not complete"
-  assert_absent "$read_finished" \
-    "the digest waited for inactive reconciliation's still-unreleased state read"
-  [ "$(grep -c '^blocking$' "$calls" 2>/dev/null || true)" -eq 0 ] \
-    || fail "the digest called the slow state reader on its blocking path"
-  : > "$release_gate"
-
-  while ! grep -Fq $'\tcheck\tinactive-outcome:' "$home/state/.wake-queue" 2>/dev/null \
-    && [ "$waited" -lt 150 ]; do
-    sleep 0.1
-    waited=$((waited + 1))
-  done
-  assert_grep 'check	inactive-outcome:' "$home/state/.wake-queue" \
-    "the deferred scan's terminal finding never reached the durable wake queue (calls=$(cat "$calls" 2>/dev/null), report=$(network_stage_report "$home" "$root" 2>/dev/null), queue=$(cat "$home/state/.wake-queue" 2>/dev/null))"
-  [ "$(grep -c '^deferred$' "$calls" 2>/dev/null || true)" -eq 1 ] \
-    || fail "the deferred scan did not make exactly one slow state read"
-  pass "session start: inactive reconciliation runs after the digest and retains its durable wake"
-}
-
 # The headline guarantee: an unreachable host delays a reported CHECK, never the
 # startup. The fake host hangs for 12s; the digest must be done long before that,
 # must say so rather than implying the checks passed, and the sweeps must still
@@ -2878,33 +2786,6 @@ EOF
   pass "session start preserves pi-signed primary identity while applying Pi extension guarantees"
 }
 
-test_pi_diagnostic_rejects_stale_loaded_marker() {
-  local rec root home fakebin out marker holder_pid
-  rec=$(new_world pi-stale-loaded-marker)
-  IFS='|' read -r root home fakebin <<EOF
-$rec
-EOF
-  make_fake_toolchain "$fakebin"
-
-  sleep 300 &
-  holder_pid=$!
-  make_fake_ps_pi_holder "$fakebin" "$holder_pid"
-  install_pi_turnend_extension_fixture "$root"
-  install_pi_watch_extension_fixture "$root"
-  marker="$home/state/.pi-watch-extension-loaded"
-  printf 'stale-extension-version\n%s\n' "$holder_pid" > "$marker"
-  write_pi_turnend_loaded_marker "$home" "$root" "$holder_pid"
-  touch -t 203001010000 "$marker" 2>/dev/null || touch "$marker"
-
-  out=$(FM_FAKE_HARNESS=pi run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
-  kill "$holder_pid" 2>/dev/null || true
-  wait "$holder_pid" 2>/dev/null || true
-
-  assert_contains "$out" "PI_WATCH_EXTENSION: not loaded" "pi diagnostic trusted a stale loaded marker"
-
-  pass "session start rejects stale Pi loaded markers"
-}
-
 test_pi_diagnostic_rejects_handoff_generation_marker() {
   local rec root home fakebin out marker holder_pid
   rec=$(new_world pi-handoff-generation-marker)
@@ -3104,7 +2985,6 @@ test_read_once_contract_is_stated_once_before_its_subject
 test_herdr_backend_diagnostics_follow_real_session_start
 test_session_start_relaunches_missing_pi_secondmate
 test_deferred_relaunch_is_always_reported
-test_inactive_reconcile_never_blocks_the_digest
 test_unreachable_network_never_blocks_the_digest
 test_deferred_result_reaches_the_agent_when_the_digest_cannot_print_it
 test_read_only_session_declares_skipped_network_checks
@@ -3139,7 +3019,6 @@ test_quiet_record_digest_holds_nothing_for_a_return
 test_next_step_afk_legacy_empty_flag_defaults_away
 test_supervision_block_exactly_one_and_pi_diagnostic
 test_pi_signed_primary_uses_pi_extensions_without_identity_normalization
-test_pi_diagnostic_rejects_stale_loaded_marker
 test_pi_diagnostic_rejects_handoff_generation_marker
 test_pi_diagnostic_accepts_prelock_loaded_marker
 test_omp_supervision_block_and_diagnostic

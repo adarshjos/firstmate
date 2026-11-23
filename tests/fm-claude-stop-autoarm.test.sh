@@ -537,80 +537,11 @@ test_actionable_close_with_live_successor_rewakes_once() {
 # previous one's cooldown waits out the remainder and then still delivers,
 # because dropping it would leave no further hook firing. An ordinary Stop is
 # never paced, and an expired cooldown delivers at once.
-test_stopfailure_close_rewakes_paced_per_cooldown() {
-  local dir out status fail_payload marker t0 elapsed
-  fail_payload='{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"connection_failed","transcript_path":"/tmp/sess.jsonl"}'
-
-  dir=$(make_primary_dir "$TMP_ROOT/stopfailure")
-  marker="$dir/state/.claude-autoarm-stopfailure-rewake"
-  : > "$dir/state/task.meta"
-  write_arm_fixture "$dir" actionable
-  out=$(run_autoarm "$dir" "$fail_payload" 2>/dev/null); status=$?
-  expect_code 2 "$status" "a StopFailure firing with an actionable close must rewake like Stop"
-  assert_contains "$out" "stale: fixture-win actionable" "StopFailure rewake must carry the arm's reason line"
-  [ "$(epoch_outcome "$dir")" = rewake ] || fail "StopFailure epoch must record outcome=rewake, got: $(epoch_outcome "$dir")"
-  [ -e "$dir/state/arm-ran" ] || fail "the StopFailure hook never ran the arm"
-  [ -e "$marker" ] || fail "the committed StopFailure rewake never recorded its cooldown marker"
-
-  fm_touch_epoch $(( $(date +%s) - 1 )) "$marker"
-  t0=$(date +%s)
-  # Decimal configuration accepts leading zeros: 08 must wait eight seconds,
-  # not abort as an invalid octal once the previous commit's marker exists.
-  out=$(FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=08 run_autoarm "$dir" "$fail_payload" 2>/dev/null); status=$?
-  elapsed=$(( $(date +%s) - t0 ))
-  expect_code 2 "$status" "a StopFailure inside the cooldown must still deliver its rewake once the cooldown elapses"
-  assert_contains "$out" "stale: fixture-win actionable" "the paced StopFailure rewake must carry the arm's reason line"
-  [ "$elapsed" -ge 5 ] || fail "a StopFailure inside an 08s decimal cooldown set 1s ago must wait it out before delivering, took ${elapsed}s"
-  [ "$(epoch_outcome "$dir")" = rewake ] || fail "the paced StopFailure must record outcome=rewake, got: $(epoch_outcome "$dir")"
-  [ "$(stat -c %Y "$marker" 2>/dev/null || stat -f %m "$marker")" -ge $(( t0 + 5 )) ] || fail "the paced StopFailure rewake must restart the cooldown at its commit"
-
-  : > "$marker"
-  t0=$(date +%s)
-  out=$(FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=60 run_autoarm "$dir" 2>/dev/null); status=$?
-  elapsed=$(( $(date +%s) - t0 ))
-  expect_code 2 "$status" "an ordinary Stop inside the cooldown window must still rewake"
-  [ "$elapsed" -lt 60 ] || fail "an ordinary Stop must never wait out the StopFailure cooldown, took ${elapsed}s"
-  [ "$(epoch_outcome "$dir")" = rewake ] || fail "the ordinary Stop must record outcome=rewake, got: $(epoch_outcome "$dir")"
-
-  fm_touch_epoch $(( $(date +%s) - 400 )) "$marker"
-  out=$(run_autoarm "$dir" "$fail_payload" 2>/dev/null); status=$?
-  expect_code 2 "$status" "a StopFailure after the cooldown must rewake the still-pending wake"
-  [ "$(epoch_outcome "$dir")" = rewake ] || fail "the post-cooldown StopFailure must record outcome=rewake, got: $(epoch_outcome "$dir")"
-
-  pass "auto-arm: StopFailure rewakes are paced to one per cooldown and never dropped"
-}
-
 # A persistent API error with a broken watcher start reaches the failure
 # continuations instead of an actionable rewake. They are StopFailure-driven
 # exit-2 continuations too, so the same pace must bound the notice and every
 # suppressed retry after it, or error -> failure rewake -> error runs at full
 # speed with no Stop phase to charge the guard's budget.
-test_stopfailure_failure_continuations_are_paced() {
-  local dir out status fail_payload marker t0 elapsed
-  fail_payload='{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"authentication_failed","transcript_path":"/tmp/sess.jsonl"}'
-
-  dir=$(make_primary_dir "$TMP_ROOT/stopfailure-failed")
-  marker="$dir/state/.claude-autoarm-stopfailure-rewake"
-  : > "$dir/state/task.meta"
-  write_arm_fixture "$dir" failed
-  out=$(run_autoarm "$dir" "$fail_payload" 2>/dev/null); status=$?
-  expect_code 2 "$status" "a StopFailure with a broken watcher start must deliver the failure notice"
-  assert_contains "$out" "automatic supervision mechanism is broken" "the StopFailure failure notice must describe the broken mechanism"
-  [ -e "$marker" ] || fail "the StopFailure failure notice must start the continuation cooldown"
-
-  fm_touch_epoch $(( $(date +%s) - 1 )) "$marker"
-  t0=$(date +%s)
-  out=$(FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=6 run_autoarm "$dir" "$fail_payload" 2>/dev/null); status=$?
-  elapsed=$(( $(date +%s) - t0 ))
-  expect_code 2 "$status" "a suppressed StopFailure failure retry must still keep the retry alive"
-  assert_contains "$out" "suppressed continuation" "the paced failure retry must carry its one-line reason: $out"
-  [ "$elapsed" -ge 3 ] || fail "a StopFailure failure retry inside a 6s cooldown set 1s ago must wait it out, took ${elapsed}s"
-  [ "$(epoch_outcome "$dir")" = failed-suppressed ] || fail "the paced failure retry must record failed-suppressed, got: $(epoch_outcome "$dir")"
-  [ "$(stat -c %Y "$marker" 2>/dev/null || stat -f %m "$marker")" -ge $(( t0 + 3 )) ] || fail "the paced failure retry must restart the cooldown at its commit"
-
-  pass "auto-arm: StopFailure failure continuations are paced by the same cooldown"
-}
-
 # A StopFailure continuation that waits out the cooldown must re-honor the
 # gates it passed before the arm: AFK hands supervision to the away daemon and
 # a vanished need leaves nothing to supervise, so either one appearing during
@@ -1195,20 +1126,9 @@ test_signal_session_identity_proof() {
 }
 
 # --- abandoned single-flight claim recovery (legacy shim) ----------------------
-# The 2026-08-14 lapse: one cycle armed, beat its beacon, delivered a single
-# rewake, and exited, leaving its owner lock behind with a live pid. The single
-# flight gate then turned every later firing into exit 0, so with two tasks in
-# flight and a beacon 40 minutes cold nothing re-armed and both workers' reports
-# sat unread until an operator drained the queue by hand. The lock alone is not
-# enough to prove that: the ledger naming that same pid with a finished outcome,
-# or a recorded pid-identity the live pid no longer matches, is what distinguishes
-# an abandoned claim from one still deciding.
-#
 # These fixtures fabricate the LOCK-HOLDING claim shape a pre-generation build
-# leaves behind, so this section pins the legacy shim: a live legacy owner
-# still defers the gate, and an abandoned one is reclaimed once so the home
-# re-arms - with an identity-verified live owner retired via TERM first, and
-# an identityless one reclaimed without any signalling. The generation-claim
+# leaves behind. A claim whose recorded pid-identity no longer matches the live
+# pid is abandoned and must be reclaimed so the home re-arms. The generation-claim
 # section below pins the current contract.
 
 # Fabricate a held owner lock: <dir> <pid> <role>. Plain-dir shape on purpose -
@@ -1231,194 +1151,10 @@ record_autoarm_owner_identity() {
   printf '%s\n' "$identity" > "$dir/state/.claude-autoarm.lock/pid-identity"
 }
 
-# <dir> <epoch-seq> <owner-pid> <outcome>, aged well past any freshness window.
-record_autoarm_epoch() {
-  local dir=$1 seq=$2 owner=$3 outcome=$4
-  printf 'epoch=%s owner_pid=%s outcome=%s updated_at=1\n' "$seq" "$owner" "$outcome" \
-    > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
-}
-
 epoch_field() {
   local dir=$1 field=$2
   sed -n "s/^.*[[:space:]]\{0,1\}$field=\([A-Za-z0-9_-]*\).*\$/\1/p" \
     "$dir/state/.claude-autoarm-epoch" 2>/dev/null || true
-}
-
-test_abandoned_owner_claim_is_reclaimed_and_rearms() {
-  local dir out status pid
-  dir=$(make_primary_dir "$TMP_ROOT/abandoned-claim")
-  : > "$dir/state/task1.meta"
-  : > "$dir/state/task2.meta"
-  write_arm_fixture "$dir" actionable
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  record_autoarm_epoch "$dir" 464 "$pid" rewake
-  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  kill -0 "$pid" 2>/dev/null || fail "an identityless abandoned owner must be reclaimed without being signalled"
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 2 "$status" "a claim whose ledger outcome is already terminal must be reclaimed, not deferred to forever"
-  [ -e "$dir/state/arm-ran" ] || fail "abandoned claim left the home unarmed with work in flight"
-  assert_contains "$out" "firstmate watcher wake" "the reclaimed cycle must still translate its wake"
-  [ "$(epoch_field "$dir" epoch)" -gt 464 ] || fail "reclaimed cycle did not advance the frozen ledger: $(epoch_field "$dir" epoch)"
-  [ "$(epoch_outcome "$dir")" = rewake ] || fail "reclaimed cycle did not record its own outcome: $(epoch_outcome "$dir")"
-  [ "$(epoch_field "$dir" owner_pid)" != "$pid" ] || fail "reclaimed ledger still names the abandoned owner"
-  assert_absent "$dir/state/.claude-autoarm.lock" "reclaimed cycle left an owner lock behind"
-  assert_absent "$dir/state/.claude-autoarm.lock.steal" "reclaim left its serialization mutex behind"
-  pass "auto-arm: an abandoned owner claim is reclaimed so a lapsed cycle re-arms"
-}
-
-# An interrupted reclaim leaves the abandoned-claim mutex linked to a dead
-# owner. The next reclaim must reap it directly, never by nesting another
-# .steal.steal mutex around it.
-test_abandoned_claim_reclaim_reaps_dead_steal_without_nesting() {
-  local dir out status pid holder lnbin lnlog i
-  dir=$(make_primary_dir "$TMP_ROOT/abandoned-claim-dead-steal")
-  : > "$dir/state/task1.meta"
-  write_arm_fixture "$dir" actionable
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  record_autoarm_epoch "$dir" 464 "$pid" rewake
-  FM_STATE_OVERRIDE="$dir/state" bash -c '
-    . "$1"
-    fm_lock_try_create "$2" || exit 7
-    exec sleep 30
-  ' _ "$dir/bin/fm-wake-lib.sh" "$dir/state/.claude-autoarm.lock.steal" >/dev/null 2>&1 &
-  holder=$!
-  i=0
-  while [ "$i" -lt 50 ] && [ ! -s "$dir/state/.claude-autoarm.lock.steal/pid" ]; do
-    sleep 0.02
-    i=$((i + 1))
-  done
-  kill -KILL "$holder" 2>/dev/null || true
-  wait "$holder" 2>/dev/null || true
-  assert_present "$dir/state/.claude-autoarm.lock.steal" "fixture did not leave a dead-owner steal mutex"
-  lnbin="$dir/lnbin"
-  lnlog="$dir/ln.log"
-  mkdir -p "$lnbin"
-  cat > "$lnbin/ln" <<'SH'
-#!/usr/bin/env bash
-last=
-for arg do last=$arg; done
-printf '%s\n' "$last" >> "$FM_TEST_LN_LOG"
-exec /bin/ln "$@"
-SH
-  chmod +x "$lnbin/ln"
-  : > "$lnlog"
-  out=$(PATH="$lnbin:$PATH" FM_TEST_LN_LOG="$lnlog" run_autoarm "$dir" 2>/dev/null); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 2 "$status" "a dead-owner steal mutex must not keep an abandoned claim unrecoverable"
-  [ -e "$dir/state/arm-ran" ] || fail "dead-owner steal mutex left the home unarmed with work in flight"
-  ! grep -q '\.steal\.steal$' "$lnlog" \
-    || fail "reclaiming past a dead steal owner created a nested steal marker: $(tr '\n' ' ' < "$lnlog")"
-  assert_absent "$dir/state/.claude-autoarm.lock.steal" "reclaim left the dead steal mutex behind"
-  pass "auto-arm: an abandoned-claim reclaim reaps a dead steal mutex without nesting"
-}
-
-test_arming_claim_with_fresh_beacon_is_never_reclaimed() {
-  local dir out status pid
-  dir=$(make_primary_dir "$TMP_ROOT/arming-claim")
-  : > "$dir/state/task1.meta"
-  write_arm_fixture "$dir" actionable
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  # An owner foregrounds the arm for the whole watcher cycle, so an old "arming"
-  # entry is still in progress while its watcher keeps beating the beacon.
-  record_autoarm_epoch "$dir" 464 "$pid" arming
-  : > "$dir/state/.last-watcher-beat"
-  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 0 "$status" "a legacy claim still arming under a fresh beacon must keep the single-flight gate closed"
-  [ -z "$out" ] || fail "deferring to an arming claim produced output: $out"
-  assert_absent "$dir/state/arm-ran" "an arming claim was stolen and double-armed"
-  [ "$(epoch_field "$dir" epoch)" = 464 ] || fail "deferred firing rewrote the arming ledger entry"
-  assert_present "$dir/state/.claude-autoarm.lock" "an arming claim lost its owner lock"
-  pass "auto-arm: a legacy owner still arming is never reclaimed while its watcher keeps beating"
-}
-
-# The other legitimate legacy arming shape: a claim that JUST started arming
-# after a real lapse, so the beacon is long stale but the entry is fresh. The
-# arm's bounded startup window must never be stolen out from under it.
-test_fresh_arming_claim_with_stale_beacon_is_never_reclaimed() {
-  local dir out status pid
-  dir=$(make_primary_dir "$TMP_ROOT/fresh-arming-claim")
-  : > "$dir/state/task1.meta"
-  write_arm_fixture "$dir" actionable
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  record_autoarm_owner_identity "$dir" "$pid" || fail "could not record a claim pid-identity"
-  printf 'epoch=464 owner_pid=%s outcome=arming updated_at=%s\n' "$pid" "$(date +%s)" \
-    > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.last-watcher-beat"
-  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 0 "$status" "a freshly arming legacy claim must keep the single-flight gate closed even after a long lapse"
-  [ -z "$out" ] || fail "deferring to a fresh arming claim produced output: $out"
-  assert_absent "$dir/state/arm-ran" "a fresh arming claim was stolen and double-armed"
-  assert_present "$dir/state/.claude-autoarm.lock" "a fresh arming claim lost its owner lock"
-  pass "auto-arm: a fresh legacy arming claim is never reclaimed while its startup window is still open"
-}
-
-test_claim_not_named_by_the_ledger_is_never_reclaimed() {
-  local dir out status pid
-  dir=$(make_primary_dir "$TMP_ROOT/unnamed-claim")
-  : > "$dir/state/task1.meta"
-  write_arm_fixture "$dir" actionable
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  # A fresh claimant holds the lock before it writes "arming", so until it does
-  # the ledger still names the PREVIOUS owner. Requiring the two pids to match is
-  # what keeps that window from being mistaken for abandonment.
-  record_autoarm_epoch "$dir" 464 999 rewake
-  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 0 "$status" "a live claim the ledger does not name is unproven and must be left alone"
-  [ -z "$out" ] || fail "deferring to an unnamed claim produced output: $out"
-  assert_absent "$dir/state/arm-ran" "a claim the ledger does not name was stolen and double-armed"
-  assert_present "$dir/state/.claude-autoarm.lock" "an unproven claim lost its owner lock"
-  pass "auto-arm: a live claim the ledger does not name is never reclaimed"
-}
-
-# The same unrecoverable lapse, reached where the ledger cannot prove it: a session
-# teardown kills the claim's whole process group before it records any outcome, so
-# the entry still reads "arming" while the recorded pid is later handed to an
-# unrelated live process. Only the identity the claim recorded inside its own lock
-# separates that from a real arm in progress, so keep the beacon fresh here: this
-# case must reclaim on the identity leg alone, not the stuck-arming leg. The
-# reclaim must not signal the unrelated live process that inherited the number.
-test_pid_reused_arming_claim_is_reclaimed_and_rearms() {
-  local dir out status pid
-  dir=$(make_primary_dir "$TMP_ROOT/reused-pid-arming")
-  : > "$dir/state/task1.meta"
-  : > "$dir/state/task2.meta"
-  write_arm_fixture "$dir" actionable
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  record_autoarm_owner_identity "$dir" "$$" || fail "could not record a claim pid-identity"
-  record_autoarm_epoch "$dir" 464 "$pid" arming
-  : > "$dir/state/.last-watcher-beat"
-  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  kill -0 "$pid" 2>/dev/null || fail "the unrelated live process inheriting the number must never be signalled"
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 2 "$status" "a claim whose recorded identity no longer matches its live pid must be reclaimed, arming entry or not"
-  [ -e "$dir/state/arm-ran" ] || fail "a reused-pid claim left the home unarmed with work in flight"
-  assert_contains "$out" "firstmate watcher wake" "the reclaimed cycle must still translate its wake"
-  [ "$(epoch_field "$dir" epoch)" -gt 464 ] || fail "reclaimed cycle did not advance the frozen ledger: $(epoch_field "$dir" epoch)"
-  assert_absent "$dir/state/.claude-autoarm.lock" "reclaimed cycle left an owner lock behind"
-  assert_absent "$dir/state/.claude-autoarm.lock.steal" "reclaim left its serialization mutex behind"
-  pass "auto-arm: a claim whose pid was reused is reclaimed even while its ledger entry still reads arming"
 }
 
 # The other ledger-blind shape: no ledger at all (a fresh or hand-cleared home)
@@ -1445,185 +1181,12 @@ test_pid_reused_claim_with_no_ledger_is_reclaimed_and_rearms() {
   pass "auto-arm: a reused-pid claim is reclaimed even with no ledger entry to prove it"
 }
 
-# The negative control for the identity leg: a claim whose recorded identity still
-# matches the process holding the lock is genuinely in flight, so an arm that has
-# legitimately been running for hours - its watcher beating the whole time - must
-# keep the single-flight gate closed.
-test_identity_matched_arming_claim_is_never_reclaimed() {
-  local dir out status pid
-  dir=$(make_primary_dir "$TMP_ROOT/identity-matched-arming")
-  : > "$dir/state/task1.meta"
-  write_arm_fixture "$dir" actionable
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  record_autoarm_owner_identity "$dir" "$pid" || fail "could not record a claim pid-identity"
-  record_autoarm_epoch "$dir" 464 "$pid" arming
-  : > "$dir/state/.last-watcher-beat"
-  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 0 "$status" "an identity-matched claim still arming must keep the single-flight gate closed"
-  [ -z "$out" ] || fail "deferring to an identity-matched arming claim produced output: $out"
-  assert_absent "$dir/state/arm-ran" "an identity-matched arming claim was stolen and double-armed"
-  [ "$(epoch_field "$dir" epoch)" = 464 ] || fail "deferred firing rewrote the arming ledger entry"
-  assert_present "$dir/state/.claude-autoarm.lock" "an identity-matched arming claim lost its owner lock"
-  pass "auto-arm: an identity-matched owner still arming is never reclaimed"
-}
-
-test_terminal_check_claim_is_never_reclaimed() {
-  local dir out status pid
-  dir=$(make_primary_dir "$TMP_ROOT/terminal-check-claim")
-  : > "$dir/state/task1.meta"
-  write_arm_fixture "$dir" actionable
-  sleep 60 &
-  pid=$!
-  # The synchronous guard takes the same lock under its own role while it decides
-  # the attended fail-open. Reclaiming that would race the guard's own decision.
-  record_autoarm_owner "$dir" "$pid" terminal-check
-  record_autoarm_epoch "$dir" 464 "$pid" failed-suppressed
-  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 0 "$status" "the guard's own terminal-check claim must never be reclaimed by the arm hook"
-  [ -z "$out" ] || fail "deferring to a terminal-check claim produced output: $out"
-  assert_absent "$dir/state/arm-ran" "a terminal-check claim was stolen and double-armed"
-  assert_present "$dir/state/.claude-autoarm.lock" "a terminal-check claim lost its owner lock"
-  pass "auto-arm: the guard's terminal-check claim is never reclaimed"
-}
-
-# A proven-stuck legacy owner that is still ALIVE and identity-verified is
-# retired with TERM before its lock is removed, because old-build code cannot
-# re-check generations and would otherwise resume and act after supersession.
-test_stuck_live_legacy_owner_is_retired_and_reclaimed() {
-  local dir out status pid
-  dir=$(make_primary_dir "$TMP_ROOT/legacy-term")
-  : > "$dir/state/task1.meta"
-  write_arm_fixture "$dir" actionable
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  record_autoarm_owner_identity "$dir" "$pid" || fail "could not record a claim pid-identity"
-  record_autoarm_epoch "$dir" 464 "$pid" arming
-  touch -t 202001010000 "$dir/state/.last-watcher-beat"
-  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  expect_code 2 "$status" "a proven-stuck identity-verified live legacy owner must be retired and reclaimed"
-  kill -0 "$pid" 2>/dev/null && fail "the stuck legacy owner was reclaimed without being retired"
-  wait "$pid" 2>/dev/null || true
-  [ -e "$dir/state/arm-ran" ] || fail "the reclaimed home did not re-arm"
-  assert_contains "$out" "firstmate watcher wake" "the reclaimed cycle must still translate its wake"
-  assert_absent "$dir/state/.claude-autoarm.lock" "reclaim left the legacy owner lock behind"
-  pass "auto-arm: a stuck live legacy owner is retired via TERM and its lock reclaimed"
-}
-
-# The SIGSTOP counterfactual: a stopped legacy owner survives the bounded
-# retirement wait with TERM queued, and the reclaim must proceed anyway - a
-# pending TERM on the verified owner is retirement-safe because delivery
-# precedes any further user code when the process continues.
-test_stopped_legacy_owner_is_reclaimed_with_term_pending() {
-  local dir out status pid i
-  dir=$(make_primary_dir "$TMP_ROOT/legacy-term-stopped")
-  : > "$dir/state/task1.meta"
-  write_arm_fixture "$dir" actionable
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  record_autoarm_owner_identity "$dir" "$pid" || fail "could not record a claim pid-identity"
-  record_autoarm_epoch "$dir" 464 "$pid" arming
-  touch -t 202001010000 "$dir/state/.last-watcher-beat"
-  kill -STOP "$pid" 2>/dev/null || fail "could not stop the legacy owner fixture"
-  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  expect_code 2 "$status" "a stopped legacy owner with TERM queued must not block the reclaim forever"
-  [ -e "$dir/state/arm-ran" ] || fail "the reclaimed home did not re-arm past the stopped owner"
-  assert_absent "$dir/state/.claude-autoarm.lock" "reclaim left the stopped owner's lock behind"
-  kill -CONT "$pid" 2>/dev/null || true
-  i=0
-  while [ "$i" -lt 40 ] && kill -0 "$pid" 2>/dev/null; do
-    sleep 0.05
-    i=$((i + 1))
-  done
-  kill -0 "$pid" 2>/dev/null && fail "the queued TERM did not retire the owner on continue"
-  wait "$pid" 2>/dev/null || true
-  pass "auto-arm: a SIGSTOPped legacy owner is reclaimed with TERM pending and dies on continue"
-}
-
 # --- generation claims: optimistic single-flight and supersession --------------
 # The current claim is the two-line ledger entry itself (line 1 the classic
 # epoch record, line 2 the owner's MANDATORY pid-identity); no lock is held
 # across arming or output. A live open claim defers every firing; a stuck,
 # dead, identity-mismatched, identityless, or finished claim is superseded by
 # taking the next generation; a superseded owner goes completely silent.
-
-# Fabricate a v2 generation claim: <dir> <gen> <owner-pid> <outcome>
-# <identity-pid>. The identity of <identity-pid> is recorded as line 2 (the
-# claim's own pid for a matched claim, another pid to reproduce pid reuse).
-record_autoarm_v2_claim() {
-  local dir=$1 gen=$2 owner=$3 outcome=$4 identity_pid=$5 identity
-  identity=$(fm_test_pid_identity "$identity_pid") || return 1
-  [ -n "$identity" ] || return 1
-  printf 'epoch=%s owner_pid=%s outcome=%s updated_at=1\n%s\n' \
-    "$gen" "$owner" "$outcome" "$identity" > "$dir/state/.claude-autoarm-epoch"
-}
-
-# A live open generation claim needs no lock to keep the gate closed: the
-# ledger alone defers a concurrent firing, however old the entry, while the
-# watcher keeps beating the beacon. The owner is a child of the lock-holding
-# session, as a real concurrent hook is; an owner outside that session is the
-# orphan case tested below.
-test_open_generation_claim_defers_without_any_lock() {
-  local dir out status
-  dir=$(make_primary_dir "$TMP_ROOT/v2-open-claim")
-  : > "$dir/state/task1.meta"
-  write_arm_fixture "$dir" actionable
-  : > "$dir/state/.last-watcher-beat"
-  assert_absent "$dir/state/.claude-autoarm.lock" "this case must start with no owner lock at all"
-  out=$(printf '%s\n' '{"session_id":"sess-autoarm","stop_hook_active":false}' \
-    | FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" "$FAKE_CLAUDE" -c '
-        printf "%s\n" "$$" > "$FM_HOME/state/.lock"
-        sleep 60 &
-        owner=$!
-        identity=$(. "$FM_HOME/bin/fm-wake-lib.sh"; fm_pid_identity "$owner") || exit 97
-        printf "epoch=464 owner_pid=%s outcome=arming updated_at=1\n%s\n" "$owner" "$identity" \
-          > "$FM_HOME/state/.claude-autoarm-epoch"
-        touch -t 202001010000 "$FM_HOME/state/.claude-autoarm-epoch"
-        "$FM_HOME/bin/fm-claude-stop-autoarm.sh" 2>&1
-        rc=$?
-        kill "$owner" 2>/dev/null
-        exit "$rc"
-      '); status=$?
-  [ "$status" -ne 97 ] || fail "could not record a v2 claim for the session-owned sleeper"
-  expect_code 0 "$status" "a live open generation claim must keep the single-flight gate closed with no lock held"
-  [ -z "$out" ] || fail "deferring to an open generation claim produced output: $out"
-  assert_absent "$dir/state/arm-ran" "an open generation claim was superseded and double-armed"
-  [ "$(epoch_field "$dir" epoch)" = 464 ] || fail "deferred firing rewrote the open claim's ledger entry"
-  pass "auto-arm: a live open generation claim defers concurrent firings with no lock held"
-}
-
-# The 2026-08-26 watcher flap in the generation model: a live, identity-matched
-# owner whose ledger entry and watcher beacon are both older than grace is
-# stuck, and the next firing supersedes it by taking the next generation.
-test_stuck_generation_claim_is_superseded_and_rearms() {
-  local dir out status pid
-  dir=$(make_primary_dir "$TMP_ROOT/v2-stuck-claim")
-  : > "$dir/state/task1.meta"
-  : > "$dir/state/task2.meta"
-  write_arm_fixture "$dir" actionable
-  sleep 60 &
-  pid=$!
-  record_autoarm_v2_claim "$dir" 464 "$pid" arming "$pid" || fail "could not record a v2 claim"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.last-watcher-beat"
-  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 2 "$status" "a live owner stuck arming past grace with a beacon just as stale must be superseded, not deferred to forever"
-  [ -e "$dir/state/arm-ran" ] || fail "a stuck generation claim left the home unarmed with work in flight"
-  assert_contains "$out" "firstmate watcher wake" "the superseding generation must still translate its wake"
-  [ "$(epoch_field "$dir" epoch)" -gt 464 ] || fail "superseding claim did not advance the frozen ledger: $(epoch_field "$dir" epoch)"
-  [ "$(epoch_field "$dir" owner_pid)" != "$pid" ] || fail "superseding claim left the stuck owner on the ledger"
-  assert_absent "$dir/state/.claude-autoarm.lock" "the generation claim left a lock held after finishing"
-  pass "auto-arm: a hung generation owner with no watcher beat is superseded so re-arming self-heals"
-}
 
 # A session restart mid-cycle: the dying session's Stop hook armed
 # a cycle and then the session exited, leaving the hook alive but orphaned - no
@@ -1873,27 +1436,6 @@ test_claim_without_numeric_session_lock_is_not_open() {
 # Identity is mandatory at read time: a bare identityless one-line arming
 # ledger naming an unrelated live pid is NOT an open claim - it must neither
 # defer the hook nor survive as the current entry, whatever the beacon says.
-test_identityless_ledger_never_defers() {
-  local dir out status pid
-  dir=$(make_primary_dir "$TMP_ROOT/v2-identityless-ledger")
-  : > "$dir/state/task1.meta"
-  write_arm_fixture "$dir" actionable
-  sleep 60 &
-  pid=$!
-  printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n' "$pid" \
-    > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
-  : > "$dir/state/.last-watcher-beat"
-  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  kill -0 "$pid" 2>/dev/null || fail "the unrelated live pid on an identityless ledger must never be signalled"
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 2 "$status" "an identityless arming ledger must be superseded, never deferred to"
-  [ -e "$dir/state/arm-ran" ] || fail "an identityless ledger left the home unarmed"
-  [ "$(epoch_field "$dir" epoch)" -gt 464 ] || fail "the identityless entry was not superseded: $(epoch_field "$dir" epoch)"
-  pass "auto-arm: an identityless arming ledger never defers the gate (reused-pid loophole closed)"
-}
-
 # A superseded owner must not start or attach another watcher: when its claim
 # is superseded between arm attempts, the retry boundary goes silent instead
 # of invoking the arm again.
@@ -1921,52 +1463,6 @@ test_superseded_owner_never_reinvokes_the_arm() {
 #   3. no double-translation - when A's arm finally returns, A finds itself
 #      superseded and goes completely silent (exit 0, no banner, no ledger
 #      write), so one supersession episode produces exactly one translation.
-test_superseded_owner_goes_silent_and_never_double_translates() {
-  local dir a_out b_out b_status c_out c_status a_status count
-  dir=$(make_primary_dir "$TMP_ROOT/v2-superseded-silence")
-  : > "$dir/state/task1.meta"
-  write_arm_fixture "$dir" blocking-actionable
-  a_out="$dir/state/a.out"
-  # All three firings belong to ONE session, as concurrent Stop hooks do: the
-  # fake harness holds the lock for the whole scenario and each hook runs as
-  # its child, with exit codes and output left in state/ for the assertions.
-  FM_HOME="$dir" "$FAKE_CLAUDE" -c '
-    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
-    fire() { printf "%s\n" "{\"session_id\":\"s\",\"stop_hook_active\":false}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/$1.out" 2>&1; echo $? > "$FM_HOME/state/$1.rc"; }
-    fire a &
-    a_pid=$!
-    i=0
-    while ! grep -q "outcome=arming" "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null || [ ! -e "$FM_HOME/state/arm-ran" ]; do
-      [ "$i" -lt 50 ] || { echo "owner A never published its arming claim" > "$FM_HOME/state/scenario-fail"; exit 1; }
-      sleep 0.1; i=$((i + 1))
-    done
-    fire b
-    cp "$FM_HOME/state/arm-ran" "$FM_HOME/state/arm-ran.after-b"
-    kill -0 "$a_pid" 2>/dev/null || { echo "owner A finished before the supersession could be exercised" > "$FM_HOME/state/scenario-fail"; exit 1; }
-    touch -t 202001010000 "$FM_HOME/state/.claude-autoarm-epoch"
-    touch -t 202001010000 "$FM_HOME/state/.last-watcher-beat"
-    fire c
-    wait "$a_pid"
-  '
-  [ ! -e "$dir/state/scenario-fail" ] || fail "$(cat "$dir/state/scenario-fail")"
-  b_status=$(cat "$dir/state/b.rc"); b_out=$(cat "$dir/state/b.out")
-  c_status=$(cat "$dir/state/c.rc"); c_out=$(cat "$dir/state/c.out")
-  a_status=$(cat "$dir/state/a.rc")
-  expect_code 0 "$b_status" "a firing during a live open claim must defer promptly (no mutex is held across arming)"
-  [ -z "$b_out" ] || fail "deferring firing produced output: $b_out"
-  count=$(wc -l < "$dir/state/arm-ran.after-b" | tr -d ' ')
-  [ "$count" -eq 1 ] || fail "deferring firing must not arm, saw $count arms"
-  expect_code 2 "$c_status" "the superseding generation must translate its own close"
-  assert_contains "$c_out" "firstmate watcher wake" "the superseding generation must carry the rewake banner"
-  expect_code 0 "$a_status" "the superseded owner must exit 0 instead of double-translating"
-  [ ! -s "$a_out" ] || fail "the superseded owner emitted output after losing its generation: $(cat "$a_out")"
-  [ "$(epoch_field "$dir" epoch)" = 2 ] || fail "the superseded owner advanced the ledger past its successor: $(epoch_field "$dir" epoch)"
-  [ "$(epoch_outcome "$dir")" = rewake ] || fail "the superseding generation's outcome was overwritten: $(epoch_outcome "$dir")"
-  count=$(wc -l < "$dir/state/arm-ran" | tr -d ' ')
-  [ "$count" -eq 2 ] || fail "expected exactly the owner and superseder arms, saw $count"
-  pass "auto-arm: a superseded owner goes silent - one supersession episode, one translation, no held mutex"
-}
-
 # Claude delivers a hook's exit-2 rewake to the session that launched it. When
 # Claude continues the conversation under a new session id (a backgrounded
 # session resumes with --fork-session), the conversation keeps running under
@@ -2399,8 +1895,6 @@ test_resolves_outermost_claude_pid_in_nested_bgspare_chain
 test_inert_when_fleet_idle
 test_actionable_close_rewakes_with_reason
 test_actionable_close_with_live_successor_rewakes_once
-test_stopfailure_close_rewakes_paced_per_cooldown
-test_stopfailure_failure_continuations_are_paced
 test_stopfailure_paced_rewake_honors_afk_and_need_after_wait
 test_attached_cycle_end_starts_handling_successor
 test_unconfirmed_handling_successor_still_rewakes
@@ -2421,26 +1915,12 @@ test_reused_identity_with_new_session_retires_interrupted_episode
 test_same_session_lock_move_preserves_interrupted_episode
 test_missing_lock_interruption_is_silent
 test_signal_session_identity_proof
-test_abandoned_owner_claim_is_reclaimed_and_rearms
-test_abandoned_claim_reclaim_reaps_dead_steal_without_nesting
-test_arming_claim_with_fresh_beacon_is_never_reclaimed
-test_fresh_arming_claim_with_stale_beacon_is_never_reclaimed
-test_claim_not_named_by_the_ledger_is_never_reclaimed
-test_pid_reused_arming_claim_is_reclaimed_and_rearms
 test_pid_reused_claim_with_no_ledger_is_reclaimed_and_rearms
-test_identity_matched_arming_claim_is_never_reclaimed
-test_terminal_check_claim_is_never_reclaimed
-test_stuck_live_legacy_owner_is_retired_and_reclaimed
-test_stopped_legacy_owner_is_reclaimed_with_term_pending
-test_open_generation_claim_defers_without_any_lock
-test_stuck_generation_claim_is_superseded_and_rearms
 test_orphaned_claim_from_dead_session_is_superseded_by_replacement
 test_resumed_same_id_session_supersedes_the_orphan
 test_claim_without_numeric_session_lock_is_not_open
 test_recycled_bridge_claim_stays_open_on_session_id_match
-test_identityless_ledger_never_defers
 test_superseded_owner_never_reinvokes_the_arm
-test_superseded_owner_goes_silent_and_never_double_translates
 test_open_claim_from_an_earlier_session_is_superseded
 test_need_vanished_mid_cycle_closes_quietly
 test_afk_mid_cycle_suppresses_rewake

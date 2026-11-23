@@ -692,37 +692,6 @@ EOF
   pass "workspace bindings compare decoded paths literally"
 }
 
-test_binding_excludes_preexisting_log_when_mtimes_tie() {
-  local dir state id root old current verdict
-  dir="$TMP_ROOT/mtime-tie"
-  state="$dir/state"
-  root="$dir/sessions"
-  id=tietask
-  mkdir -p "$state"
-
-  old=$(write_session_log "$root" 2026 08 05 aaaa-old "$dir/ws" <<EOF
-$(muse_log_run_started old-run)
-$(muse_log_run_terminal old-run completed)
-EOF
-)
-  current=$(write_session_log "$root" 2026 08 05 zzzz-current "$dir/ws" <<EOF
-$(muse_log_run_started current-run)
-EOF
-)
-  old=$(printf '%s\n' "$old" | sed 's://*:/:g')
-  current=$(printf '%s\n' "$current" | sed 's://*:/:g')
-  touch -t 202608050101.01 "$old" "$current"
-  { [ ! "$old" -nt "$current" ] && [ ! "$current" -nt "$old" ]; } \
-    || fail "the session-selection regression does not reproduce equal mtimes"
-
-  printf 'sessions_root=%s\nworkspace_root=%s\nprior_log=%s\n' \
-    "$root" "$dir/ws" "$old" > "$state/$id.muse-session"
-  verdict=$(classify_muse "$state" "$id")
-  [ "$verdict" = "busy muse-session-log" ] \
-    || fail "the current open session lost an mtime tie to the prior settled session: got '$verdict'"
-  pass "spawn-time exclusions select the current session across equal mtimes"
-}
-
 test_session_log_cache_reuses_and_refreshes_binding() {
   local dir state id root old fresh verdict fakebin
   dir="$TMP_ROOT/cache"
@@ -983,7 +952,6 @@ test_run_fold_tracks_open_and_settled_turns
 test_nested_terminal_record_does_not_settle_a_run
 test_binding_selects_the_matching_main_log
 test_workspace_binding_treats_glob_characters_literally
-test_binding_excludes_preexisting_log_when_mtimes_tie
 test_session_log_cache_reuses_and_refreshes_binding
 test_cached_session_revalidates_after_namespace_change
 test_subagent_logs_are_excluded

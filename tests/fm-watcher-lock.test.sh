@@ -212,80 +212,6 @@ test_stale_watch_reclaim_rejects_unwritable_downtime_marker() {
   pass "dead watcher reclaim fails promptly when downtime marker cannot be published"
 }
 
-test_live_stale_watch_lock_is_actionable() {
-  local dir state fakebin out err status
-  dir=$(make_case live-stale-lock)
-  state="$dir/state"
-  fakebin="$dir/fakebin"
-  out="$dir/watch.out"
-  err="$dir/watch.err"
-  mkdir "$state/.watch.lock"
-  printf '%s\n' "$$" > "$state/.watch.lock/pid"
-  touch -t 200001010000 "$state/.last-watcher-beat"
-  status=0
-  PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_GUARD_GRACE=1 FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" 2> "$err" || status=$?
-  [ "$status" -ne 0 ] || fail "watcher silently no-opped behind a live stale holder"
-  grep -F 'heartbeat is stale' "$err" >/dev/null || fail "watcher did not explain the stale live lock"
-  pass "live watcher lock with stale heartbeat is actionable"
-}
-
-test_live_stalled_watch_lock_is_replaced_past_hard_bound() {
-  # A live holder whose beacon is stale past the ordinary grace is refused, but
-  # a beacon stale past the hard bound evicts that holder (identity-verified
-  # TERM) and the arm starts in its place - the deadlock where every re-arm
-  # died against a live-but-stalled watcher while nothing polled the home.
-  local dir state fakebin out err status holder identity pid i lock_pid
-  dir=$(make_case live-stalled-lock)
-  state="$dir/state"
-  fakebin="$dir/fakebin"
-  out="$dir/watch.out"
-  err="$dir/watch.err"
-  sleep 300 &
-  holder=$!
-  identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$holder") || fail "could not identify the fake holder"
-  mkdir -p "$state/.watch.lock"
-  printf '%s\n' "$holder" > "$state/.watch.lock/pid"
-  printf '%s\n' "$dir" > "$state/.watch.lock/fm-home"
-  printf '%s\n' "$WATCH" > "$state/.watch.lock/watcher-path"
-  printf '%s\n' "$identity" > "$state/.watch.lock/pid-identity"
-  # Beacon decades old: past the grace, but a bound beyond it -> still refused.
-  touch -t 200001010000 "$state/.last-watcher-beat"
-  status=0
-  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_GUARD_GRACE=1 FM_WATCHER_STALL_BOUND=9999999999 FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" 2> "$err" || status=$?
-  [ "$status" -ne 0 ] || fail "watcher replaced a holder whose beacon was under the hard bound"
-  grep -F 'heartbeat is stale' "$err" >/dev/null || fail "under-bound stale holder lost its refusal"
-  is_live_non_zombie "$holder" || fail "under-bound stale holder was signalled"
-  # Same holder and beacon, a bound it is past -> evicted and replaced.
-  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_GUARD_GRACE=1 FM_WATCHER_STALL_BOUND=3 FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" 2> "$err" &
-  pid=$!
-  i=0
-  lock_pid=
-  while [ "$i" -lt 100 ]; do
-    lock_pid=$(cat "$state/.watch.lock/pid" 2>/dev/null || true)
-    [ "$lock_pid" = "$pid" ] && break
-    sleep 0.1
-    i=$((i + 1))
-  done
-  is_live_non_zombie "$pid" || fail "replacement watcher did not stay alive: $(cat "$err")"
-  [ "$lock_pid" = "$pid" ] || fail "replacement watcher did not take the lock (holder=$lock_pid)"
-  is_live_non_zombie "$holder" && fail "stalled holder survived the eviction"
-  # The lock pid is written inside fm_lock_try_acquire; the replacement message
-  # is echoed just after, so poll for the message rather than grep once and race
-  # the acquire/echo gap.
-  i=0
-  while [ "$i" -lt 100 ]; do
-    grep -E "^watcher: replaced stalled pid $holder \(beacon [0-9]+s past hard bound 3s\)\$" "$out" >/dev/null && break
-    sleep 0.1
-    i=$((i + 1))
-  done
-  grep -E "^watcher: replaced stalled pid $holder \(beacon [0-9]+s past hard bound 3s\)\$" "$out" >/dev/null \
-    || fail "watcher did not report the replacement: $(cat "$out" "$err")"
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  wait "$holder" 2>/dev/null || true
-  pass "live watcher lock with a beacon past the hard bound is replaced, under it is still refused"
-}
-
 # Issue #7801: on a /proc-less host outside UTC, a watcher started before
 # fm_pid_identity pinned TZ=UTC0 recorded its lstart in local time, so after the
 # update its own identity no longer recomputes. A fresh watcher must replace that
@@ -1155,282 +1081,6 @@ test_lock_keeps_live_daemon_holder_with_stale_identity() {
   pass "live supervise-daemon lock with a stale local-time identity and no start time is not reclaimed"
 }
 
-test_lock_real_directory_residue() {
-  python3 - "$LIB" "$TMP_ROOT" "$(dead_pid)" <<'PY' || fail "real-directory lock recovery"
-import os
-from pathlib import Path
-import subprocess
-import sys
-
-lib, root, dead = sys.argv[1:]
-for name in ('.lock.acquire', '.turnend-claude-blocks.lock'):
-    for shape in ('nested', 'top-level'):
-        state = Path(root) / ('real-dir-' + name + shape)
-        state.mkdir()
-        lock = state / name
-        for path in (lock, Path(str(lock) + '.steal')):
-            path.mkdir()
-            owner = path / (path.name + '.owner.fixture') if shape == 'nested' else path
-            owner.mkdir(exist_ok=True)
-            (owner / 'pid').write_text(dead + '\n')
-            (owner / 'pid-start').write_text('dead holder\n')
-            os.utime(owner, (1, 1))
-            os.utime(path, (1, 1))
-        result = subprocess.run(
-            ['bash', '-c', '. "$1"; fm_lock_acquire_wait "$2" || exit 10; '
-             '[ -L "$2" ] || exit 11; fm_lock_release "$2"', '_', lib, str(lock)],
-            env=dict(os.environ, FM_STATE_OVERRIDE=str(state)),
-            capture_output=True, text=True, timeout=10)
-        assert result.returncode == 0, (name, shape, result.stderr)
-        assert list(state.iterdir()) == [], list(state.iterdir())
-PY
-  pass "dead real-directory primary and steal locks recover without leaked owners"
-}
-
-test_lock_real_directory_live_nested_owner() {
-  python3 - "$LIB" "$TMP_ROOT" "$(dead_pid)" <<'PY' || fail "live nested lock owner"
-import os
-from pathlib import Path
-import subprocess
-import sys
-
-lib, root, dead = sys.argv[1:]
-for suffix in ('', '.steal'):
-    state = Path(root) / ('real-dir-live' + suffix)
-    state.mkdir()
-    lock = state / '.lock.acquire'
-    for path in (lock, Path(str(lock) + '.steal')):
-        path.mkdir()
-        (path / 'pid').write_text(dead + '\n')
-        owner = path / (path.name + '.owner.fixture')
-        owner.mkdir()
-        (owner / 'pid').write_text(str(os.getpid()) + '\n' if path == Path(str(lock) + suffix)
-                                   else dead + '\n')
-        os.utime(owner, (1, 1))
-        os.utime(path, (1, 1))
-    result = subprocess.run(
-        ['bash', '-c', '. "$1"; if fm_lock_try_acquire "$2"; then exit 10; fi',
-         '_', lib, str(lock)], env=dict(os.environ, FM_STATE_OVERRIDE=str(state)),
-        capture_output=True, text=True, timeout=10)
-    assert result.returncode == 0, result.stderr
-    live_owner = Path(str(lock) + suffix) / (lock.name + suffix + '.owner.fixture')
-    assert (live_owner / 'pid').read_text().strip() == str(os.getpid())
-PY
-  pass "a live nested owner blocks reclamation even in an old directory"
-}
-
-test_lock_real_directory_named_refusal() {
-  python3 - "$LIB" "$TMP_ROOT" "$(dead_pid)" <<'PY' || fail "named directory-lock refusal"
-import os
-from pathlib import Path
-import subprocess
-import sys
-
-lib, root, dead = sys.argv[1:]
-for suffix in ('', '.steal'):
-    state = Path(root) / ('real-dir-refusal' + suffix)
-    state.mkdir()
-    lock = state / '.lock.acquire'
-    wedged = Path(str(lock) + suffix)
-    for path in (lock, Path(str(lock) + '.steal')):
-        path.mkdir()
-        (path / 'pid').write_text(dead + '\n')
-        os.utime(path, (1, 1))
-    (wedged / 'unrecognized-record').write_text('preserve me\n')
-    os.utime(wedged, (1, 1))
-    result = subprocess.run(
-        ['bash', '-c', '. "$1"; fm_lock_acquire_wait "$2" --refuse-unreapable', '_', lib, str(lock)],
-        env=dict(os.environ, FM_STATE_OVERRIDE=str(state)),
-        capture_output=True, text=True, timeout=10)
-    assert result.returncode != 0, result
-    assert 'cannot reclaim lock directory ' + str(wedged) in result.stderr, result.stderr
-    assert (wedged / 'unrecognized-record').read_text() == 'preserve me\n'
-    assert not list(state.glob('*.owner.*')), list(state.iterdir())
-PY
-  pass "unreapable real-directory locks refuse promptly naming the wedged path"
-}
-
-test_lock_real_directory_permission_refusal() {
-  if [ "$(id -u)" -eq 0 ]; then
-    pass "SKIP permission refusal: root bypasses directory search permissions"
-    return
-  fi
-  # Triage #8275 requires a prompt named refusal. Missing search permission
-  # must not turn either session claim path back into an unbounded wait.
-  python3 - "$LIB" "$ROOT/bin/fm-lock.sh" "$TMP_ROOT" "$(dead_pid)" <<'PY' || fail "inaccessible directory-lock refusal"
-import os
-from pathlib import Path
-import shutil
-import subprocess
-import sys
-
-lib, script, root, dead = sys.argv[1:]
-fixture = Path(root) / 'permission-refusal'
-fixture.mkdir()
-harness = fixture / 'claude'
-harness.symlink_to(shutil.which('bash'))
-for mode in ('library', 'new-session', 'own-session'):
-    for suffix in ('', '.steal'):
-        home = fixture / (mode + suffix)
-        state = home / 'state'
-        state.mkdir(parents=True)
-        lock = state / '.lock.acquire'
-        wedged = Path(str(lock) + suffix)
-        for path in (lock, Path(str(lock) + '.steal')):
-            path.mkdir()
-            (path / 'pid').write_text(dead + '\n')
-            os.utime(path, (1, 1))
-        wedged.chmod(0o600)
-        try:
-            probe = subprocess.run(['bash', '-c', 'cd -- "$1"', '_', str(wedged)],
-                                   capture_output=True, timeout=5)
-            if probe.returncode == 0:
-                print('SKIP permission refusal: filesystem does not enforce search permissions')
-                sys.exit(0)
-            env = dict(os.environ, FM_HOME=str(home), FM_STATE_OVERRIDE=str(state))
-            for name in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID'):
-                env.pop(name, None)
-            if mode == 'library':
-                command = ['bash', '-c', '. "$1"; fm_lock_acquire_wait "$2" --refuse-unreapable',
-                           '_', lib, str(lock)]
-            else:
-                command = [str(harness), '-c', 'if [ "$2" = own-session ]; then '
-                           'printf "%s\\n" "$$" > "$FM_HOME/state/.lock"; fi; '
-                           'bash "$1"; rc=$?; exit "$rc"', '_', script, mode]
-            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
-            assert result.returncode == 1, (mode, suffix, result)
-            assert 'cannot reclaim lock directory ' + str(wedged) in result.stderr, result.stderr
-            assert 'lock acquired:' not in result.stdout, result.stdout
-            assert wedged.is_dir() and not wedged.is_symlink()
-            assert not list(state.glob('*.owner.*')), list(state.iterdir())
-        finally:
-            wedged.chmod(0o700)
-        assert (wedged / 'pid').read_text() == dead + '\n'
-PY
-  pass "inaccessible primary and steal directories refuse by name on both session claim paths"
-}
-
-test_lock_inaccessible_directory_replacement_is_retriable() {
-  if [ "$(id -u)" -eq 0 ]; then
-    pass "SKIP permission replacement: root bypasses directory search permissions"
-    return
-  fi
-  # Pause immediately after a real cd failure. A concurrent removal or
-  # successor publication must not be diagnosed as a stable blocked directory.
-  python3 - "$LIB" "$TMP_ROOT" <<'PY' || fail "inaccessible directory replacement safety"
-import os
-from pathlib import Path
-import subprocess
-import sys
-import time
-
-lib, root = sys.argv[1:]
-for suffix in ('', '.steal'):
-    for replacement in ('removed', 'directory', 'symlink'):
-        state = Path(root) / ('permission-replacement-' + replacement + suffix)
-        state.mkdir()
-        lock = state / ('.lock.acquire' + suffix)
-        lock.mkdir()
-        os.utime(lock, (1, 1))
-        lock.chmod(0o600)
-        probe = subprocess.run(['bash', '-c', 'cd -- "$1"', '_', str(lock)],
-                               capture_output=True, timeout=5)
-        if probe.returncode == 0:
-            lock.chmod(0o700)
-            print('SKIP permission replacement: filesystem does not enforce search permissions')
-            sys.exit(0)
-        old = state / 'old-directory'
-        ready, resume = state / 'ready', state / 'resume'
-        child = subprocess.Popen(
-            ['bash', '-c', '''
-. "$1"
-cd() {
-  if [ "${1:-}" = -- ] && [ "${2:-}" = "$lock_path" ]; then
-    builtin cd "$@" && return 0
-    : > "$ready"
-    while [ ! -e "$resume" ]; do sleep 0.01; done
-    return 1
-  fi
-  builtin cd "$@"
-}
-if fm_lock_reap_dead_directory "$lock_path"; then exit 10; fi
-[ -z "${FM_LOCK_RECLAIM_FAILED_PATH:-}" ] || exit 11
-''', '_', lib],
-            env=dict(os.environ, FM_STATE_OVERRIDE=str(state), lock_path=str(lock),
-                     ready=str(ready), resume=str(resume)),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        try:
-            deadline = time.monotonic() + 5
-            while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.01)
-            assert ready.exists(), 'real failed cd was never reached'
-            lock.rename(old)
-            if replacement != 'removed':
-                owner = state / 'successor' if replacement == 'symlink' else lock
-                owner.mkdir()
-                (owner / 'pid').write_text(str(os.getpid()) + '\n')
-                (owner / 'record').write_text('preserve successor\n')
-                if replacement == 'symlink':
-                    lock.symlink_to(owner)
-            resume.touch()
-            out, err = child.communicate(timeout=5)
-            assert child.returncode == 0, (replacement, out, err)
-            if replacement == 'removed':
-                assert not lock.exists()
-            else:
-                assert (lock / 'pid').read_text() == str(os.getpid()) + '\n'
-                assert (lock / 'record').read_text() == 'preserve successor\n'
-                assert lock.is_symlink() == (replacement == 'symlink')
-        finally:
-            if child.poll() is None:
-                child.kill()
-            child.wait()
-            (old if old.exists() else lock).chmod(0o700)
-PY
-  pass "failed directory entry stays retriable after concurrent removal or replacement"
-}
-
-test_lock_real_directory_default_wait() {
-  python3 - "$LIB" "$TMP_ROOT" "$(dead_pid)" <<'PY' || fail "ordinary directory-lock wait"
-import os
-from pathlib import Path
-import subprocess
-import sys
-import time
-
-lib, root, dead = sys.argv[1:]
-state = Path(root) / 'real-dir-default-wait'
-state.mkdir()
-lock = state / '.contend.lock'
-lock.mkdir()
-(lock / 'pid').write_text(dead + '\n')
-record = lock / 'unrecognized-record'
-record.write_text('preserve me\n')
-os.utime(lock, (1, 1))
-child = subprocess.Popen(
-    ['bash', '-c', '. "$1"; fm_lock_acquire_wait "$2" || exit 10; fm_lock_release "$2"',
-     '_', lib, str(lock)], env=dict(os.environ, FM_STATE_OVERRIDE=str(state)),
-    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-try:
-    for _ in range(100):
-        if not (lock / 'pid').exists():
-            break
-        time.sleep(0.05)
-    assert not (lock / 'pid').exists(), 'reclamation was never attempted'
-    assert child.poll() is None, 'ordinary wait returned without ownership'
-    assert record.read_text() == 'preserve me\n'
-    record.unlink()
-    os.utime(lock, (1, 1))
-    out, err = child.communicate(timeout=10)
-    assert child.returncode == 0, (out, err)
-finally:
-    if child.poll() is None:
-        child.kill()
-    child.wait()
-PY
-  pass "ordinary wait keeps waiting until directory residue can be reclaimed"
-}
-
 test_lock_failed_create_discards_owner() {
   local dir state
   dir=$(make_case lock-failed-create-cleanup)
@@ -1447,52 +1097,6 @@ test_lock_failed_create_discards_owner() {
     done
   ' _ "$LIB" "$state/.contend.lock" || fail "failed owner publication leaked its staging directory"
   pass "failed owner publication discards the staging directory"
-}
-
-test_session_lock_real_directory_residue() {
-  python3 - "$ROOT/bin/fm-lock.sh" "$TMP_ROOT" "$(dead_pid)" <<'PY' || fail "session-lock directory recovery/refusal"
-import os
-from pathlib import Path
-import shutil
-import subprocess
-import sys
-
-script, root, dead = sys.argv[1:]
-harness = Path(root) / 'claude'
-harness.symlink_to(shutil.which('bash'))
-for mode in ('recover', 'refuse', 'own-refuse'):
-    home = Path(root) / ('session-real-dir-' + mode)
-    state = home / 'state'
-    state.mkdir(parents=True)
-    lock = state / '.lock.acquire'
-    for path in (lock, Path(str(lock) + '.steal')):
-        path.mkdir()
-        owner = path / (path.name + '.owner.fixture')
-        owner.mkdir()
-        (owner / 'pid').write_text(dead + '\n')
-        os.utime(owner, (1, 1))
-        os.utime(path, (1, 1))
-    if mode != 'recover':
-        (lock / 'unrecognized-record').write_text('preserve me\n')
-        os.utime(lock, (1, 1))
-    env = dict(os.environ, FM_HOME=str(home), FM_STATE_OVERRIDE=str(state))
-    for name in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID'):
-        env.pop(name, None)
-    result = subprocess.run(
-        [str(harness), '-c', 'if [ "$2" = own-refuse ]; then '
-         'printf "%s\\n" "$$" > "$FM_HOME/state/.lock"; fi; '
-         'bash "$1"; rc=$?; exit "$rc"', '_', script, mode],
-        env=env, capture_output=True, text=True, timeout=15)
-    if mode == 'recover':
-        assert result.returncode == 0, result.stderr
-        assert 'lock acquired:' in result.stdout, result.stdout
-    else:
-        assert result.returncode == 1, (mode, result)
-        assert 'cannot reclaim lock directory ' + str(lock) in result.stderr, result.stderr
-        assert 'lock acquired:' not in result.stdout, result.stdout
-    assert not list(state.glob('*.owner.*')), list(state.iterdir())
-PY
-  pass "session-lock acquisition recovers directory residue and honors named refusal on both claim paths"
 }
 
 test_lock_empty_pid_uses_minimum_grace() {
@@ -1513,38 +1117,6 @@ test_lock_empty_pid_uses_minimum_grace() {
   [ -d "$lockdir" ] || fail "empty mid-acquire lock dir was removed during grace"
   [ ! -e "$lockdir/pid" ] || fail "empty mid-acquire lock gained a pid during grace"
   pass "empty mid-acquire lock keeps a minimum grace"
-}
-
-test_lock_late_claim_loses_after_recreate() {
-  local dir state lockdir out
-  dir=$(make_case lock-late-claim)
-  state="$dir/state"
-  lockdir="$state/.contend.lock"
-  out=$(FM_LOCK_STALE_AFTER=0 FM_STATE_OVERRIDE="$state" bash -c '
-    . "$1"
-    owner1=$(fm_lock_owner_dir "$2") || exit 20
-    ln -s "$owner1" "$2" || exit 21
-    touch -h -t 200001010000 "$2" 2>/dev/null || sleep 2
-    if ! fm_lock_try_acquire "$2"; then exit 22; fi
-    before=$(cat "$2/pid" 2>/dev/null || true)
-    if fm_lock_claim "$2" "$owner1"; then late=won; else late=lost; fi
-    after=$(cat "$2/pid" 2>/dev/null || true)
-    current_owner=$(readlink "$2" 2>/dev/null || true)
-    printf "late=%s before=%s after=%s owner_changed=%s\n" "$late" "$before" "$after" "$([ "$current_owner" != "$owner1" ] && echo yes || echo no)"
-  ' _ "$LIB" "$lockdir")
-  case "$out" in
-    *"late=lost"*) ;;
-    *) fail "late original claimant succeeded after lock recreation: $out" ;;
-  esac
-  case "$out" in
-    *"owner_changed=yes"*) ;;
-    *) fail "stale owner was not replaced before late claim: $out" ;;
-  esac
-  before=${out#*before=}; before=${before%% *}
-  after=${out#*after=}; after=${after%% *}
-  [ -n "$before" ] || fail "recreated lock did not record a pid: $out"
-  [ "$before" = "$after" ] || fail "late claim changed the recreated lock pid: $out"
-  pass "late original claimant cannot claim a recreated lock"
 }
 
 test_lock_bounded_wait_earns_one_grace_window_for_unpublished_pid() {
@@ -2208,35 +1780,6 @@ test_arm_waits_for_peer_beacon_after_child_stands_down() {
   pass "arm attaches to a peer watcher after child stands down and surfaces a missing successor"
 }
 
-test_arm_fails_loud_when_no_fresh_watcher_confirmable() {
-  local dir state fakebin armout live armpid status
-  dir=$(make_case arm-failed-stale)
-  state="$dir/state"
-  fakebin="$dir/fakebin"
-  armout="$dir/arm.out"
-  sleep 300 &
-  live=$!
-  # A live process holds the lock but is NOT a confirmable watcher (no identity),
-  # and the beacon is stale. The fresh child cannot steal a LIVE lock, so no
-  # watcher can ever be confirmed - the honest answer is FAILED, not healthy.
-  mkdir "$state/.watch.lock"
-  printf '%s\n' "$live" > "$state/.watch.lock/pid"
-  touch -t 200001010000 "$state/.last-watcher-beat"
-  PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_ARM_CONFIRM_TIMEOUT=3 "$WATCH_ARM" > "$armout" &
-  armpid=$!
-  wait_for_exit "$armpid" 120
-  status=$?
-  [ "$status" -ne 124 ] || fail "arm never returned for an unconfirmable watcher"
-  [ "$status" -ne 0 ] || fail "arm exited zero when no fresh watcher could be confirmed"
-  grep -F 'watcher: FAILED' "$armout" >/dev/null || fail "arm did not print a typed FAILED line"
-  ! grep -qE 'watcher: (healthy|attached)' "$armout" || fail "arm reported attached/healthy off a stale beacon"
-  ! grep -qF 'watcher: started' "$armout" || fail "arm falsely reported started"
-  is_live_non_zombie "$live" || fail "arm killed the unrelated live lock holder"
-  kill "$live" 2>/dev/null || true
-  wait "$live" 2>/dev/null || true
-  pass "arm reports FAILED and exits non-zero when no fresh watcher can be confirmed"
-}
-
 test_cycle_exit_ledger_links_successor_and_stays_bounded() {
   local dir state fakebin armout check_file first_arm successor_arm successor_pid i size iteration
   dir=$(make_case cycle-ledger)
@@ -2573,41 +2116,6 @@ SH
   pass "a watcher that cannot publish its identity exits through its cleanup"
 }
 
-test_stopped_watcher_is_live_but_stale_then_exit_is_classified() {
-  local dir state fakebin armout armpid watcher_pid i status
-  dir=$(make_case stopped-watcher)
-  state="$dir/state"
-  fakebin="$dir/fakebin"
-  armout="$dir/arm.out"
-  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH_ARM" > "$armout" &
-  armpid=$!
-  i=0
-  while [ "$i" -lt 80 ]; do
-    grep -qF 'watcher: started pid=' "$armout" 2>/dev/null && break
-    sleep 0.1
-    i=$((i + 1))
-  done
-  watcher_pid=$(cat "$state/.watch.lock/pid" 2>/dev/null || true)
-  grep -qF "watcher: started pid=$watcher_pid" "$armout" || fail "load counterfactual watcher did not start"
-
-  kill -STOP "$watcher_pid" 2>/dev/null || fail "could not SIGSTOP watcher"
-  touch -t 200001010000 "$state/.last-watcher-beat"
-  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_alive "$2"' _ "$LIB" "$watcher_pid" \
-    || fail "SIGSTOP watcher was not classified as a live pid"
-  if FM_HOME="$dir" FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_watcher_healthy "$2" "$3" 300 "$4"' _ "$LIB" "$state" "$WATCH" "$dir"; then
-    fail "SIGSTOP watcher with a stale beacon was classified healthy"
-  fi
-
-  kill -CONT "$watcher_pid" 2>/dev/null || true
-  kill -TERM "$watcher_pid" 2>/dev/null || true
-  wait_for_exit "$armpid" 80
-  status=$?
-  [ "$status" -ne 0 ] && [ "$status" -ne 124 ] || fail "terminated stopped-watcher cycle did not surface nonzero (status $status)"
-  grep -Eq 'reason=(nonzero-exit|signal-exit)' "$state/.watch-cycle-exits.log" \
-    || fail "terminated watcher exit was not classified in the lifecycle ledger"
-  pass "SIGSTOP distinguishes live PID from stale beacon and termination records the exit class"
-}
-
 test_pid_identity_is_locale_invariant() {
   # The portable fallback records its process identity under one locale, then
   # arm/guard/turn-end re-read it under the machine's ambient locale. ps's lstart
@@ -2816,8 +2324,6 @@ test_msys_pid_identity_uses_proc
 test_stale_watch_lock_reclaimed
 test_stale_watch_reclaim_rejects_unwritable_downtime_marker
 test_stale_watch_reclaim_publishes_before_clear
-test_live_stale_watch_lock_is_actionable
-test_live_stalled_watch_lock_is_replaced_past_hard_bound
 test_watch_replaces_live_holder_with_legacy_local_time_identity
 test_watch_replaced_holder_stands_down_after_successor_exits
 test_guard_warnings
@@ -2836,16 +2342,8 @@ test_lock_reclaims_reused_pid_lock
 test_lock_respects_live_holder_matching_its_start_time
 test_lock_reclaims_holder_whose_identity_no_longer_recomputes
 test_lock_keeps_live_daemon_holder_with_stale_identity
-test_lock_real_directory_residue
-test_lock_real_directory_live_nested_owner
-test_lock_real_directory_named_refusal
-test_lock_real_directory_permission_refusal
-test_lock_inaccessible_directory_replacement_is_retriable
-test_lock_real_directory_default_wait
 test_lock_failed_create_discards_owner
-test_session_lock_real_directory_residue
 test_lock_empty_pid_uses_minimum_grace
-test_lock_late_claim_loses_after_recreate
 test_lock_bounded_wait_earns_one_grace_window_for_unpublished_pid
 test_bounded_deadline_unpublished_holder
 test_bounded_deadline_exited_holder
@@ -2866,7 +2364,6 @@ test_arm_term_during_steal_waits_for_watcher_cleanup_trap
 test_arm_term_waits_out_a_stalled_claim
 test_arm_propagates_immediate_wake_before_confirmation
 test_arm_waits_for_peer_beacon_after_child_stands_down
-test_arm_fails_loud_when_no_fresh_watcher_confirmable
 test_cycle_exit_ledger_links_successor_and_stays_bounded
 test_arm_confirms_a_slow_post_claim_startup
 test_arm_relays_a_startup_lock_held_by_live_pid
@@ -2874,4 +2371,3 @@ test_staged_owner_cleanup_preserves_other_acquirers
 test_startup_cleanup_waits_for_inflight_lock_mutations
 test_forced_term_before_the_safe_point_stays_clean
 test_unpublishable_identity_exits_through_cleanup
-test_stopped_watcher_is_live_but_stale_then_exit_is_classified

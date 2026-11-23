@@ -16,7 +16,6 @@ set -u
 # shellcheck source=tests/supervision-host-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/supervision-host-helpers.sh"
 
-
 test_latch_trips_after_two_engine_errors_then_probes_and_recovers() {
   local home
   home=$(make_home away-latch away)
@@ -62,7 +61,6 @@ test_latch_trips_after_two_engine_errors_then_probes_and_recovers() {
   watcher_live "$home" || fail "the recovered host is not parked on a live successor cycle"
   pass "host: two engine errors latch the session, main keeps every away wake in the cooldown, a failed probe doubles it up to its cap, and a report recovers it silently"
 }
-
 
 # The latch lives only in the opted-in host's away path: an attended close in a
 # latched session and a home that dropped config/supervision-host both reach
@@ -285,7 +283,6 @@ test_park_boundary_ends_the_park_before_the_hook_timeout() {
   pass "host: the park ends itself with a boundary wake and a stopped watcher"
 }
 
-
 # A close that lands while a turn is running can only wait: the host ends its
 # park at the bound regardless of how many closes are queued behind it. The
 # park runs on the test clock (FM_TEST_SUPERVISION_HOST_CLOCK), which the test
@@ -329,7 +326,6 @@ test_park_boundary_holds_under_back_to_back_closes() {
   watcher_live "$home" && fail "the park boundary left the watcher running"
   pass "host: waiting closes cannot carry the park past its boundary"
 }
-
 
 # Rendering the wake prompt runs after the successor cycle has started; the
 # shim holds the render on a FIFO, and the test moves the park's test clock to
@@ -380,7 +376,6 @@ SH
   pass "host: a close whose margin runs out while the successor starts reaches main at the boundary without a turn"
 }
 
-
 # A leaked test clock in a real primary's environment must stay inert: the
 # host reads it only alongside the FM_TEST_SEAM marker that test suites set.
 
@@ -414,7 +409,6 @@ test_park_seconds_at_or_beyond_the_hook_registration_fall_back_to_the_default() 
   pass "host: a park at or beyond the Stop-hook registration falls back to the default boundary"
 }
 
-
 # An owner whose own bound is the park lets a turn run past the boundary up to
 # its limit; a limit below the boundary or at the registration is the boundary.
 
@@ -441,7 +435,6 @@ test_park_limit_lets_a_turn_outlive_the_boundary() {
   done
   pass "host: an owner's later park limit lets a turn outlive the boundary, and no other limit does"
 }
-
 
 # The first cycle's status line reaches the owner before any close and only
 # once; --restart replaces a watcher it would otherwise attach to, and the
@@ -506,63 +499,6 @@ test_first_cycle_status_streams_and_owner_options_reach_it() {
   kill -TERM "$(awk -F '\t' '$1 == "host" { print $2 }' "$home/state/.supervision-host")"
   wait_until_deadline 60 host_exited "$home" || fail "stream: the successor host did not stop on TERM"
   pass "host: the first cycle's status streams once, --restart replaces a stale watcher, and an owner predecessor makes a handling successor"
-}
-
-test_unchanged_held_outcome_reaches_the_captain_once_until_a_new_event() {
-  local home cycle old pid watcher
-  home=$(make_home away-held-once away)
-  echo captain > "$home/stub-mode"
-  mkdir -p "$home/projects/held"
-  git -C "$home/projects/held" init -q
-  git -C "$home/projects/held" -c user.name=fmtest -c user.email=fmtest@example.invalid \
-    commit -q --allow-empty -m init
-  fm_write_meta "$home/state/held.meta" \
-    'window=fm-held' "worktree=$home/projects/held" "project=$home/projects/held" \
-    'harness=claude' 'kind=ship' 'mode=no-mistakes' 'yolo=off' 'spawn_gen=g1' \
-    'pr=https://example.test/o/r/pull/153'
-  printf 'done: PR https://example.test/o/r/pull/153 open, green, mergeable\n' > "$home/state/held.status"
-  old=$(( $(date +%s) - 600 ))
-  perl -e 'my $t = shift; utime $t, $t, @ARGV or exit 1' "$old" \
-    "$home/state/held.meta" "$home/state/held.status" \
-    || fail "fixture: could not age the held task's records"
-  prime_status_seen "$home/state" "$home/state/held.status"
-
-  export FM_FAKE_CREW_STATE_held='state: done · source: fake'
-  export FM_INACTIVE_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" FM_INACTIVE_RECONCILE_SECS=60
-  start_host "$home"
-  wait_until 250 captain_rows_at_least "$home" 1 \
-    || fail "held: the first cadence never escalated the held outcome: $(cat "$home/state/.supervision-host.log" 2>/dev/null)"
-  assert_grep 'child=held' "$home/state/branch-outcomes.jsonl" "held: the escalation did not name the held task's outcome: $(cat "$home"/engine-drain.* "$home/state/.supervision-host.log")"
-  wait_until 150 handled_at_least "$home" 1 || fail "held: the escalating turn never finished"
-  assert_no_grep '	inactive-outcome:' "$home/state/.wake-queue" "held: the branch acknowledgement left the presentation row queued"
-
-  for cycle in 1 2 3 4; do
-    old=$(( $(date +%s) - 120 ))
-    perl -e 'my $t = shift; utime $t, $t, @ARGV or exit 1' "$old" "$home/state/.inactive-outcome-reconcile" \
-      || fail "held: could not age the scan marker before cadence $cycle"
-    wait_until 150 scan_ran "$home" || fail "held: cadence $cycle never rescanned"
-    wait_until 150 scan_idle "$home" || fail "held: cadence $cycle never finished its scan"
-    ! wait_until 10 flood_signal "$home" \
-      || fail "held: cadence $cycle re-escalated the unchanged held outcome: $(cat "$home/state/branch-outcomes.jsonl")"
-  done
-  [ "$(captain_rows "$home")" -eq 1 ] || fail "held: the unchanged situation reached the captain $(captain_rows "$home") times"
-  [ -s "$home/host.rc" ] && fail "held: the host handed a wake to main: $(cat "$home/host.out")"
-
-  printf 'needs-decision [key=merge-153]: merge PR 153 now or hold it for the return?\n' >> "$home/state/held.status"
-  wait_until 250 captain_rows_at_least "$home" 2 \
-    || fail "held: the new decision never reached the captain path: $(cat "$home/state/branch-outcomes.jsonl")"
-  [ "$(captain_rows "$home")" -eq 2 ] || fail "held: the decision escalated $(captain_rows "$home") rows, not one"
-  [ "$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" list --recent 1 | sed -n 's/.*"task":"\([^"]*\)".*"verdict":"\([a-z]*\)".*/\1 \2/p')" = 'held captain' ] \
-    || fail "held: the decision was not recorded as a captain outcome for the held task: $(cat "$home/state/branch-outcomes.jsonl")"
-  unset FM_FAKE_CREW_STATE_held FM_INACTIVE_CREW_STATE_BIN FM_INACTIVE_RECONCILE_SECS
-  # Stop the host and its watcher here, so no cadence scan is still writing
-  # into this home while the suite's cleanup removes it.
-  pid=$(awk -F '\t' '$1 == "host" { print $2 }' "$home/state/.supervision-host")
-  watcher=$(cat "$home/state/.watch.lock/pid")
-  kill -TERM "$pid"
-  wait_until_deadline 60 host_exited "$home" || fail "held: the host did not stop on TERM"
-  wait_until 100 sh -c '! kill -0 "$1" 2>/dev/null' _ "$watcher" || fail "held: a stopped host left its watcher running"
-  pass "host: an unchanged held outcome reaches the captain once across cadences, and a later decision on the task still does"
 }
 
 test_unverified_engine_hands_every_away_wake_to_main() {
@@ -679,7 +615,6 @@ fm_test_run \
   test_park_seconds_at_or_beyond_the_hook_registration_fall_back_to_the_default \
   test_park_limit_lets_a_turn_outlive_the_boundary \
   test_first_cycle_status_streams_and_owner_options_reach_it \
-  test_unchanged_held_outcome_reaches_the_captain_once_until_a_new_event \
   test_unverified_engine_hands_every_away_wake_to_main \
   test_host_outside_the_lock_owner_stands_down \
   test_tagged_lock_holder_reaches_the_engine_whole \

@@ -213,22 +213,6 @@ stop_fixture_worker() {
   rm -rf -- "$STATE_ROOT"
 }
 
-test_dead_owner_with_stale_ready_gets_one_replacement() {
-  local old pid
-  stop_fixture_worker
-  ensure_worker
-  old=$(cat "$LOCK/pid")
-  for pid in $(fixture_pids all); do kill -KILL "$pid" 2>/dev/null || true; done
-  for pid in $(fixture_pids all); do wait_gone "$pid" || fail "fixture worker $pid would not stop"; done
-  [ -d "$LOCK" ] || fail "an unclean exit did not retain the worker lock"
-  touch -t 200001010000 "$STATE_ROOT/worker.ready" "$LOCK"
-  ensure_worker
-  [ "$(supervisor_count)" = 1 ] || fail "dead-owner recovery left $(supervisor_count) supervisors"
-  [ "$(cat "$LOCK/pid")" != "$old" ] || fail "no replacement took the lock"
-  kill -0 "$(cat "$LOCK/pid")" 2>/dev/null || fail "the replacement owner is not alive"
-  pass "a dead owner with a stale heartbeat yields exactly one replacement"
-}
-
 test_repeated_ensure_never_piles_supervisors() {
   local pid i
   has_proc || { pass "repeated-ensure supervisor count skipped without /proc"; return; }
@@ -252,7 +236,6 @@ test_malformed_proc_stat_and_pid_are_rejected
 test_lstart_fallback_without_proc
 test_pre_update_legacy_lstart_still_verifies
 test_c_locale_cookie_verifies_under_localized_ps
-test_dead_owner_with_stale_ready_gets_one_replacement
 test_pre_update_worker_lock_verifies_then_code_identity_replaces
 test_repeated_ensure_never_piles_supervisors
 

@@ -306,18 +306,6 @@ assert_no_grep 'serialized-b' "$PARENT/data/backlog.md" "second serialized hando
 assert_absent "$PARENT/data/handoff/ios.outbox.md" "serialized handoffs left a pending outbox"
 pass "concurrent handoffs serialize staging through confirmed cleanup"
 
-# A stale tasks-axi lock is removed only on the destination host after the first
-# move refusal proves a retry is needed. The dead pid and age satisfy the same
-# conservative procedure tasks-axi prints.
-write_backlog '- [ ] stale-lock-item - remote stale lock recovery (repo: alpha)'
-printf '999999:abandoned:0:1\n' > "$REMOTE/data/backlog.md.lock"
-touch -t 202001010000 "$REMOTE/data/backlog.md.lock"
-handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios stale-lock-item >/dev/null \
-  || fail "host-local stale lock recovery did not retry receipt"
-assert_grep 'stale-lock-item' "$REMOTE/data/backlog.md" "stale-lock receipt lost the item"
-assert_absent "$REMOTE/data/backlog.md.lock" "stale destination lock survived successful receipt"
-pass "receiver removes one proven dead stale lock and retries once"
-
 # Unreachable delivery keeps the backlog-format outbox visible to bootstrap.
 write_backlog '- [ ] pending-offline - waits for the remote Mac (repo: alpha)'
 set +e

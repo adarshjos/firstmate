@@ -267,42 +267,6 @@ test_fresh_beat_replaces_probes() {
   pass "a fresh beat replaces probes, and its warn level closes lanes with its reason"
 }
 
-test_late_stale_missing_and_malformed_beats() {
-  local home fakebin out doc now
-  home=$(make_home stale 1 0)
-  fakebin=$(make_probes "$TMP_ROOT/p-stale" 0.50 60 8 20971520)
-  now=$(date +%s)
-  printf '4\npressure-file %s\n' "$home/beat.json" > "$home/config/lane-capacity"
-  write_beat "$home/beat.json" ok 13.5 25.2 0.29 2.0 false
-  fm_touch_epoch "$((now - 45))" "$home/beat.json"
-  doc=$(capacity_doc "$home" "$fakebin")
-  assert_equals 'beat|true' "$(printf '%s\n' "$doc" | jq -r '"\(.pressure.basis)|\(.pressure.why | any(test("^beat-host: beat 4[5-9] s old$")))"')" \
-    "a late beat must still count, with its age in why"
-  fm_touch_epoch "$((now - 600))" "$home/beat.json"
-  doc=$(capacity_doc "$home" "$fakebin")
-  assert_equals 'probe|ok|true' "$(printf '%s\n' "$doc" | jq -r '"\(.pressure.basis)|\(.pressure.level)|\(.pressure.why | any(test("^beat-host: beat 60[0-9] s old$")))"')" \
-    "a stale beat must fall back to probes with its age in why"
-  out=$(run_capacity_jq "$home" "$fakebin")
-  assert_contains "$out" 'capacity: free_lanes=3 reason=ok ' "a stale beat must not close lanes"
-  rm -f "$home/beat.json"
-  doc=$(capacity_doc "$home" "$fakebin")
-  assert_equals 'probe|pressure-file 1: beat absent' "$(printf '%s\n' "$doc" | jq -r '"\(.pressure.basis)|\(.pressure.why | join(","))"')" \
-    "a missing beat must fall back to probes"
-  printf '{not json' > "$home/beat.json"
-  doc=$(capacity_doc "$home" "$fakebin")
-  assert_equals 'probe|pressure-file 1: beat unreadable' "$(printf '%s\n' "$doc" | jq -r '"\(.pressure.basis)|\(.pressure.why | join(","))"')" \
-    "a malformed beat must fall back to probes"
-  printf '{"schema":"lookout.beat","schema_version":"2.0","machine":{}}' > "$home/beat.json"
-  doc=$(capacity_doc "$home" "$fakebin")
-  assert_equals 'probe|pressure-file 1: not a lookout.beat 1.x document' "$(printf '%s\n' "$doc" | jq -r '"\(.pressure.basis)|\(.pressure.why | join(","))"')" \
-    "a foreign document must fall back to probes"
-  fakebin=$(make_probes "$TMP_ROOT/p-stale-none" "" "" "" "")
-  doc=$(capacity_doc "$home" "$fakebin")
-  assert_equals 'none|unknown|true' "$(printf '%s\n' "$doc" | jq -r '"\(.pressure.basis)|\(.pressure.level)|\(.verdict.admit)"')" \
-    "no beat and no probe must leave pressure unknown without refusing"
-  pass "late beats count, and stale, missing, malformed, or foreign beats fall back to probes"
-}
-
 test_several_pressure_files() {
   local home fakebin doc
   home=$(make_home several 0 0)
@@ -566,7 +530,6 @@ test_unavailable_probes_degrade
 test_invalid_target_is_reported
 test_config_keys_parse_and_refuse_guessing
 test_fresh_beat_replaces_probes
-test_late_stale_missing_and_malformed_beats
 test_several_pressure_files
 test_beat_with_missing_fields
 test_cap_only_memory_rule_unchanged

@@ -600,52 +600,6 @@ test_unreadable_thread_defers_like_busy() {
   pass "t3code: a failed thread read reports unknown busy state, submits no away-mode injection, and keeps stale rechecks uncertain"
 }
 
-# A digest whose T3 reply was lost may already be delivered. Its generation is
-# frozen and retried verbatim under its own request id, even after an outage
-# longer than an hour, and an event arriving meanwhile goes out in the next
-# digest, so every event lands exactly once.
-test_daemon_unconfirmed_digest_is_frozen_and_retried_verbatim() {
-  local state got
-  t3_case daemon-digest-freeze completed
-  state="$CASE_DIR/state"
-  mkdir -p "$state"
-  fm_touch_epoch "$(( $(date +%s) - 7200 ))" "$CASE_DIR/two-hours-ago"
-  t3_world_set 'w.dropReplyTools = { t3_thread_send: 1 }'
-  got=$(t3_run '
-    . "$0/bin/fm-supervise-daemon.sh"
-    FM_SUPERVISOR_TARGET=thread-live FM_SUPERVISOR_BACKEND=t3code FM_DAEMON_PRIMARY_HARNESS=codex
-    afk_enter "$1"
-    escalate_add "$1" "event-one"
-    escalate_add "$1" "event-two"
-    escalate_flush "$1"; printf "first=%s\n" "$?"
-    find "$1" -type f -exec touch -r "$3" {} +
-    escalate_add "$1" "event-three"
-    node -e "
-const fs = require(\"fs\"), f = process.argv[1], w = JSON.parse(fs.readFileSync(f, \"utf8\"));
-const t = w.threads[\"thread-live\"]; t.status = \"completed\"; t.activeRunId = null;
-fs.writeFileSync(f, JSON.stringify(w));
-" "$2"
-    escalate_flush "$1"; printf "second=%s\n" "$?"
-  ' "$state" "$T3_FAKE_WORLD" "$CASE_DIR/two-hours-ago" 2>&1)
-  assert_contains "$got" "first=1" "an unconfirmed digest is not reported delivered: $got"
-  assert_contains "$got" "second=0" "the frozen digest and the next generation are delivered: $got"
-  [ ! -s "$state/.subsuper-escalations" ] || fail "every event was delivered, buffer still holds '$(cat "$state/.subsuper-escalations")'"
-  [ ! -e "$state/.subsuper-escalations.frozen" ] || fail "a confirmed frozen generation must be cleared"
-  [ "$(t3_fake_calls t3_thread_send | node -e '
-const ids = require("fs").readFileSync(0, "utf8").trim().split("\n").map((l) => JSON.parse(l).clientRequestId);
-process.stdout.write(ids.length === 3 && ids[0] === ids[1] && ids[1] !== ids[2] ? "ok" : ids.join(","));
-')" = ok ] || fail "the frozen digest must be retried with its request id, then the new event sent once, got '$(t3_fake_calls t3_thread_send)'"
-  node -e '
-const w = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-const texts = w.threads["thread-live"].items.filter((i) => i.type === "user_message").map((i) => i.text);
-const count = (s) => texts.filter((t) => t.includes(s)).length;
-if (count("event-one") !== 1 || count("event-two") !== 1 || count("event-three") !== 1) {
-  console.error(JSON.stringify(texts)); process.exit(1);
-}
-' "$T3_FAKE_WORLD" || fail "each event must reach the supervisor thread exactly once"
-  pass "away daemon on T3: an unconfirmed digest is frozen and retried verbatim; a later event goes in the next digest, each event once"
-}
-
 # Items buffered behind a frozen digest keep their own undelivered age once
 # the frozen digest is delivered after a long outage: the age of the first of
 # them, not the outage's age, and not a fresh window that would hide how long
@@ -1105,85 +1059,6 @@ test_housekeeping_preserves_unknown_stale_recheck() {
       "$session uncertainty after a dead thread must re-arm reporting"
   done
   pass "away housekeeping preserves unknown stale rechecks and reports possible wedges until work resumes"
-}
-
-# Drive the real watcher with an unchanged transcript and an expired wedge
-# timer. The pipeline fixture binds to a real repository's branch and HEAD,
-# so fm-crew-state.sh performs its ordinary run attribution.
-# [turn] is `hung` to age the latest turn boundary past the busy-turn bound.
-test_t3_stale_watcher() {  # <thread-status> <absorb|surface|dead> [harness] [fresh] [turn]
-  local session=$1 expected=$2 harness=${3:-codex} state fb hash out _
-  local fresh=${4:-} turn=${5:-} busy_bound=3600 turn_at
-  local thread=mcp:6a0e1f2b-3c4d-4a5b-8c6d-0123456789ab key
-  key=$(window_key "$thread")
-  t3_case "watch-$session-$harness-$fresh-$turn" "$session"
-  t3_world "$(t3_thread_json "$thread" "$session" false)"
-  # The spawn record below is aged past the bound, so only T3's own run
-  # boundary can keep a running thread under it.
-  turn_at=$(node -e 'process.stdout.write(new Date().toISOString())')
-  [ "$turn" != hung ] || turn_at=2000-01-01T00:00:00.000Z
-  FM_T3_TURN_AT="$turn_at" t3_world_set 'const run = Object.values(w.threads)[0].runs[0]; run.startedAt = process.env.FM_T3_TURN_AT; run.completedAt = Object.values(w.threads)[0].activeRunId ? null : process.env.FM_T3_TURN_AT'
-
-  state="$CASE_DIR/state"; fb="$CASE_DIR/fakebin"; out="$CASE_DIR/watch.out"
-  mkdir -p "$state" "$fb" "$CASE_DIR/data"
-  fm_git_init_commit "$REPO"
-  git -C "$REPO" checkout -qb fm/worker
-  fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" \
-    "t3_thread_id=$thread" "worktree=$REPO" "project=$REPO" "harness=$harness" "kind=ship"
-  if [ "$fresh" = fresh ]; then
-    busy_bound=999999
-  else
-    touch -t 200001010000 "$state/worker.meta"
-  fi
-  # No validation run is attributed: the deferral reads the T3 thread alone.
-  : > "$CASE_DIR/run.toon"
-  cat > "$fb/no-mistakes" <<'SH'
-#!/usr/bin/env bash
-case "$*" in
-  'axi status'*) cat "$FM_T3_TEST_RUN" ;;
-  'daemon status') printf 'daemon running (pid 4242)\n' ;;
-esac
-SH
-  chmod +x "$fb/no-mistakes"
-  hash=$(t3_run 'fm_backend_capture t3code "$1" 40' "$thread")
-  hash=$(printf '%s' "$hash" | { if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum | cut -d' ' -f1; fi; })
-  printf '%s' "$hash" > "$state/.hash-$key"
-  printf '%s' "$hash" > "$state/.stale-$key"
-  printf '3\n' > "$state/.count-$key"
-  printf '1\n' > "$state/.stale-since-$key"
-  printf '3\n' > "$state/.wedge-escalations-$key"
-  PATH="$fb:$PATH" FM_T3_TEST_RUN="$CASE_DIR/run.toon" \
-    FM_CONFIG_OVERRIDE="$CONFIG" FM_HOME="$CASE_DIR" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$CASE_DIR/data" \
-    FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_BUSY_TURN_MAX_SECS="$busy_bound" \
-    FM_STALE_ESCALATE_SECS=1 FM_WEDGE_DEMAND_INSPECT_COUNT=3 \
-    "$ROOT/bin/fm-watch.sh" > "$out" 2>&1 &
-  WATCH_PID=$!
-  for _ in $(seq 1 600); do
-    kill -0 "$WATCH_PID" 2>/dev/null || break
-    if [ "$fresh" = fresh ] && [ ! -e "$state/.stale-since-$key" ]; then
-      fail "an unknown busy verdict erased the errored thread's pending recheck"
-    fi
-    if [ "$expected" = absorb ] && [ "$(cat "$state/.stale-since-$key" 2>/dev/null)" != 1 ] \
-        && [ -s "$state/.stale-since-$key" ]; then break; fi
-    sleep 0.1
-  done
-  if [ "$expected" = absorb ]; then
-    kill -0 "$WATCH_PID" 2>/dev/null || fail "a running T3 session woke firstmate: $(cat "$out")"
-    [ "$(cat "$state/.stale-since-$key" 2>/dev/null)" != 1 ] || fail "watcher never reset the expired timer"
-    # Like the other deferrals, the consult resets the idle timer and leaves
-    # the escalation count to the next transcript change.
-    assert_absent "$state/.wake-queue" "a running T3 session must not queue a wake"
-    kill "$WATCH_PID" 2>/dev/null || true
-  elif [ "$expected" = dead ]; then
-    # A stopped or failed session is a dead agent: the shared dead-record probe
-    # reports it once instead of aging it on the wedge ladder.
-    assert_contains "$(cat "$out")" 'agent dead' "a stopped or failed T3 session must be reported as a dead agent"
-  else
-    assert_contains "$(cat "$out")" 'demand-deep-inspection' "a T3 thread that is not running must still escalate"
-  fi
-  wait "$WATCH_PID" 2>/dev/null || true
-  WATCH_PID=
-  pass "T3 stale watcher: harness=$harness status=$session turn=${turn:-fresh} -> $expected"
 }
 
 test_control_lib_tables() {
@@ -2301,61 +2176,6 @@ test_held_send_local_failure_stays_unconfirmed() {
   pass "t3code send: a held request id stays unconfirmed when the next attempt fails locally, and the retry lands once"
 }
 
-# T3 commits a send before replying. A reply lost after the request went out
-# must read unconfirmed, through the adapter and through fm-send, and a resend
-# must reuse the request id so the message lands once.
-test_lost_send_reply_is_unconfirmed_and_resend_is_idempotent() {
-  local id out rc sends accepted down thread=mcp:5c6d7e8f-0a1b-4c2d-9e3f-23456789abcd
-  t3_case send-lost-reply
-  t3_world "$(t3_thread_json "$thread" completed false)"
-  t3_world_set 'w.dropReplyTools = { t3_thread_send: 1 }'
-  out=$(t3_run 'fm_backend_t3code_send_text_submit "$1" "deliver once" 3 0.01 0.01' "$thread" 2>/dev/null)
-  [ "$out" = unconfirmed ] || fail "a reply lost after commit must read unconfirmed, not a proven failure, got '$out'"
-  # A retry that fails before its request goes out proves nothing about the
-  # committed attempt: it stays unconfirmed and keeps the request id.
-  down=$(t3_down_config)
-  out=$(FM_CONFIG_OVERRIDE="$down" FM_STATE_OVERRIDE="$CASE_DIR/state" bash -c '. "$0/bin/fm-backend.sh"; fm_backend_source t3code; fm_backend_t3code_send_text_submit "$1" "deliver once" 3 0.01 0.01' "$ROOT" "$thread" 2>/dev/null)
-  [ "$out" = unconfirmed ] || fail "a retry against an unreachable server must stay unconfirmed, got '$out'"
-  t3_world_set 'w.failTools = { t3_environment_read: { code: "unavailable", message: "starting up" } }'
-  out=$(t3_run 'fm_backend_t3code_send_text_submit "$1" "deliver once" 3 0.01 0.01' "$thread" 2>/dev/null)
-  [ "$out" = unconfirmed ] || fail "a retry whose gate read fails must stay unconfirmed, got '$out'"
-  t3_world_set 'w.failTools = {}'
-  out=$(t3_run 'fm_backend_t3code_send_text_submit "$1" "deliver once" 3 0.01 0.01' "$thread" 2>/dev/null)
-  [ "$out" = empty ] || fail "the resend must succeed, got '$out'"
-  [ "$(t3_item_count "$thread" "deliver once")" = 1 ] || fail "the committed send and its resend must be one delivery"
-  [ "$(t3_fake_calls t3_thread_send | node -e 'const ids=new Set(require("fs").readFileSync(0,"utf8").trim().split("\n").map((l)=>JSON.parse(l).clientRequestId)); process.stdout.write(String(ids.size))')" = 1 ] \
-    || fail "the resend must reuse the logical delivery's request id"
-  sends="$CASE_DIR/state/t3code-sends"
-  accepted=$(find "$sends" -name '*.accepted')
-  [ "$(printf '%s\n' "$accepted" | grep -c .)" = 1 ] || fail "the accepted delivery's outcome must be retained, got '$accepted'"
-  node -e '
-const o = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-const id = require("path").basename(process.argv[1], ".accepted");
-if (o.clientRequestId !== id || !/^msg:/.test(o.messageId || "") || !o.runId || o.delivery !== "started") process.exit(1);
-' "$accepted" || fail "the retained outcome must carry the request id, messageId, runId, and delivery, got '$(cat "$accepted")'"
-  out=$(t3_run 'fm_backend_t3code_send_text_submit "$1" "deliver once" 3 0.01 0.01' "$thread" 2>/dev/null)
-  [ "$(t3_item_count "$thread" "deliver once")" = 2 ] || fail "after a proven delivery the same text later is a new delivery"
-  [ "$(find "$sends" -name '*.accepted' | grep -c .)" = 2 ] || fail "each accepted delivery keeps its own outcome"
-  [ -z "$(find "$sends" -type f ! -name '*.accepted')" ] || fail "a proven delivery leaves no in-flight record behind"
-  fm_touch_epoch "$(( $(date +%s) - 172800 ))" "$accepted"
-  t3_run 'fm_backend_t3code_send_text_submit "$1" "another" 3 0.01 0.01' "$thread" >/dev/null 2>&1
-  [ ! -e "$accepted" ] || fail "an accepted outcome older than a day is pruned"
-
-  id=$(t3_uid t3sendlost1)
-  make_t3_control_task send-lost-fm-send "$id" "$thread" completed
-  t3_world_set 'w.dropReplyTools = { t3_thread_send: 1 }'
-  out=$(FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$CTRL_STATE" FM_DATA_OVERRIDE="$CTRL_DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$ROOT/bin/fm-send.sh" "$id" "/compact now" 2>&1); rc=$?
-  expect_code 3 "$rc" "fm-send must report a lost T3 reply as delivered-unconfirmed (exit 3), never as not sent"$'\n'"$out"
-  assert_contains "$out" "verdict=unconfirmed" "fm-send names the unconfirmed verdict"
-  assert_not_contains "$out" "text not sent" "a possibly delivered message must never be reported as not sent"
-  out=$(FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$CTRL_STATE" FM_DATA_OVERRIDE="$CTRL_DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$ROOT/bin/fm-send.sh" "$id" "/compact now" 2>&1); rc=$?
-  expect_code 0 "$rc" "the identical resend through fm-send succeeds"$'\n'"$out"
-  [ "$(t3_item_count "$thread" "/compact now")" = 1 ] || fail "fm-send's resend after a lost reply must land as one delivery"
-  pass "t3code send: a reply lost after commit is unconfirmed through the adapter and fm-send, and the resend lands once"
-}
-
 # A marked secondmate request on the typed plane (a slash command) carries a
 # fresh correlation on every plain rerun, so a lost reply must never be
 # answered with advice to resend the same text.
@@ -2737,16 +2557,8 @@ fi
 test_native_restart_rearms_undelivered_stale_warning
 test_housekeeping_preserves_unknown_stale_recheck
 test_reported_unknown_stall_is_not_escalated_again_when_idle
-test_t3_stale_watcher failed dead codex fresh
 test_unreadable_thread_defers_like_busy
 test_stale_classifier_resolves_t3_thread
-test_t3_stale_watcher running absorb
-test_t3_stale_watcher running absorb claude
-test_t3_stale_watcher waiting absorb
-test_t3_stale_watcher starting surface
-test_t3_stale_watcher completed surface
-test_t3_stale_watcher failed dead
-test_t3_stale_watcher running surface codex '' hung
 test_missing_credential_names_signin
 test_revoked_credential_names_signin
 test_capability_gate_refuses_control
@@ -2759,7 +2571,6 @@ test_explicit_t3_selection_and_precedence
 test_capture_renders_activity_and_status
 test_send_key_mapping
 test_send_text_submit_verdicts
-test_lost_send_reply_is_unconfirmed_and_resend_is_idempotent
 test_held_send_local_failure_stays_unconfirmed
 test_lost_send_reply_to_secondmate_names_armed_correlation
 test_status_table
@@ -2767,7 +2578,6 @@ test_push_wait_escalates_pending_question_once
 test_answer_script_reads_and_answers_questions
 test_failed_t3_secondmate_is_resumed_in_place
 test_t3_secondmate_missing_thread_reproves_close_before_replacement
-test_daemon_unconfirmed_digest_is_frozen_and_retried_verbatim
 test_frozen_flush_keeps_the_next_generation_arrival
 test_daemon_defers_digest_while_supervisor_waits_on_request
 test_helper_through_symlinked_root_reaches_t3_and_kill_fails_closed

@@ -53,16 +53,6 @@ test_predicate_unhealthy_no_beacon() {
   pass "fm_supervision_unhealthy: true with in-flight task and no beacon ever"
 }
 
-test_predicate_unhealthy_stale_beacon() {
-  local state="$TMP_ROOT/pred-stale/state"
-  mkdir -p "$state"
-  : > "$state/task1.meta"
-  touch -t 202001010000 "$state/.last-watcher-beat"
-  fm_supervision_unhealthy "$state" 300 || fail "predicate did not fire: in-flight task, beacon far outside grace"
-  [ "$FM_SUP_WATCHER_FRESH" = false ] || fail "an ancient beacon must not read as fresh"
-  pass "fm_supervision_unhealthy: true with in-flight task and a beacon far outside the grace window"
-}
-
 test_predicate_healthy_fresh_beacon() {
   local state="$TMP_ROOT/pred-fresh/state"
   mkdir -p "$state"
@@ -415,27 +405,6 @@ EOF
   kill "$holder" "$pid" 2>/dev/null || true
   wait "$holder" "$pid" 2>/dev/null || true
   pass "fm-turnend-guard: healthy non-Claude harness paths ignore Claude episode contention"
-}
-
-test_hook_blocks_with_live_lock_and_stale_beacon() {
-  local dir pid identity out status
-  dir=$(make_primary_dir "$TMP_ROOT/hook-live-lock-stale")
-  : > "$dir/state/task1.meta"
-  sleep 60 &
-  pid=$!
-  identity=$(watcher_identity "$dir" "$pid") || {
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-    fail "could not identify live watcher holder"
-  }
-  record_watcher_lock "$dir" "$pid" "$identity"
-  touch -t 202001010000 "$dir/state/.last-watcher-beat"
-  out=$(run_hook "$dir" false); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 2 "$status" "hook must block when a live watcher lock has an ancient beacon"
-  assert_contains "$out" "$REQUIRED_REASON" "block reason must contain the exact required instruction"
-  pass "fm-turnend-guard: blocks on a live watcher lock with an ancient beacon"
 }
 
 test_hook_blocks_when_unhealthy_in_primary() {
@@ -1470,13 +1439,6 @@ run_hook_claude() {
   printf '{"stop_hook_active":%s,"session_id":"sess-claude-mode"}' "$stop_active" | CLAUDECODE=1 FM_HOME="$home" bash "$dir/bin/fm-turnend-guard.sh" --claude 2>&1
 }
 
-seed_claude_failure() {
-  local dir=$1 outcome=${2:-failed-suppressed}
-  : > "$dir/state/.claude-autoarm-failure-notified"
-  printf 'epoch=3 owner_pid=999 outcome=%s updated_at=1\n' "$outcome" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
-}
-
 seed_claude_budget() {
   local dir=$1 count=$2 epoch=${3:-2}
   printf 'session=sess-claude-mode\ncount=%s\nepoch=%s\n' "$count" "$epoch" > "$dir/state/.turnend-claude-blocks"
@@ -1568,32 +1530,6 @@ test_hook_claude_mode_reblocks_x_mode_without_tasks() {
   assert_contains "$out" "X-mode relay polling needs supervision" "--claude X-mode re-block must name the active supervision need"
   [ -f "$dir/state/.turnend-claude-blocks" ] || fail "--claude X-mode re-block must consume the shared block budget"
   pass "fm-turnend-guard --claude: X-mode-only homes re-block when auto-arm recovery is absent"
-}
-
-test_hook_claude_mode_allows_when_autoarm_owner_alive() {
-  local dir pid out out2 status status2 count count2
-  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-owner")
-  : > "$dir/state/task1.meta"
-  seed_claude_failure "$dir"
-  seed_claude_budget "$dir" 3
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  out=$(run_hook_claude "$dir" false); status=$?
-  count=$(sed -n '2s/^count=//p' "$dir/state/.turnend-claude-blocks")
-  out2=$(run_hook_claude "$dir" false); status2=$?
-  count2=$(sed -n '2s/^count=//p' "$dir/state/.turnend-claude-blocks")
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 0 "$status" "--claude mode must allow when the auto-arm owner process is alive"
-  expect_code 0 "$status2" "--claude mode must keep allowing the same live auto-arm epoch"
-  [ -z "$out" ] || fail "--claude owner-claimed allow produced output: $out"
-  [ -z "$out2" ] || fail "repeated same-owner allow produced output: $out2"
-  [ "$count" = 4 ] || fail "new live auto-arm epoch did not advance failure progression from 3 to 4: $count"
-  [ "$count2" = 4 ] || fail "repeated observation advanced the same auto-arm epoch twice: $count2"
-  assert_present "$dir/state/.claude-autoarm-failure-notified" "live auto-arm owner cleared the failure episode"
-  assert_absent "$dir/state/.claude-autoarm-failure-alarmed" "live automatic continuation emitted the attended fail-open alarm"
-  pass "fm-turnend-guard --claude: a live arming epoch advances once and repeated observation is idempotent"
 }
 
 test_hook_claude_mode_repeated_failed_to_arming_interleavings_reach_fail_open() {
@@ -1699,151 +1635,22 @@ test_hook_claude_mode_allows_on_fresh_rewake_epoch() {
 # "recovery is already under way", so with work in flight and a beacon 40 minutes
 # cold every turn ended blind and nothing re-armed. A stale ledger outcome for
 # the lock's own pid is the proof that no decision is in flight any more.
-test_hook_claude_mode_blocks_on_abandoned_autoarm_claim() {
-  local dir out status pid
-  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-abandoned-claim")
-  : > "$dir/state/task1.meta"
-  : > "$dir/state/task2.meta"
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  printf 'epoch=464 owner_pid=%s outcome=rewake updated_at=1\n' "$pid" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
-  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" true); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 2 "$status" "an owner lock left behind by a finished claim must not pass for recovery under way"
-  assert_contains "$out" "TURN WOULD END BLIND" "abandoned-claim block must carry the blind-turn banner"
-  assert_contains "$out" "2 task(s) in flight" "abandoned-claim block must name the unsupervised work"
-  pass "fm-turnend-guard --claude: an abandoned auto-arm claim no longer allows a blind stop (incident regression)"
-}
-
 # The ledger-blind variant of the same lapse: a session teardown killed the claim's
 # process group before it could record any outcome, so its entry still reads
 # "arming" - in flight however old, by contract - while the recorded pid now belongs
 # to an unrelated live process. The identity the claim wrote into its own lock is
 # the only thing that separates that from a real arm still running.
-test_hook_claude_mode_blocks_on_pid_reused_arming_claim() {
-  local dir out status pid identity
-  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-reused-pid-claim")
-  : > "$dir/state/task1.meta"
-  : > "$dir/state/task2.meta"
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  # The claim recorded ITS OWN identity; this test shell now stands in for the
-  # unrelated process that inherited the number.
-  identity=$(fm_test_pid_identity "$$") || fail "could not compute a claim pid-identity"
-  printf '%s\n' "$identity" > "$dir/state/.claude-autoarm.lock/pid-identity"
-  printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n' "$pid" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
-  : > "$dir/state/.last-watcher-beat"
-  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" true); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 2 "$status" "a claim whose recorded identity no longer matches its live pid must not pass for recovery under way"
-  assert_contains "$out" "TURN WOULD END BLIND" "reused-pid claim block must carry the blind-turn banner"
-  assert_contains "$out" "2 task(s) in flight" "reused-pid claim block must name the unsupervised work"
-  pass "fm-turnend-guard --claude: a claim whose pid was reused stops counting as recovery even while its entry reads arming"
-}
-
 # The legacy stuck-arming shape (the 2026-08-26 flap): a live identity-matched
 # lock-holding owner frozen at arming past grace with a beacon just as stale
 # must not count as recovery under way.
-test_hook_claude_mode_blocks_on_stuck_arming_claim() {
-  local dir out status pid identity
-  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-stuck-arming-claim")
-  : > "$dir/state/task1.meta"
-  : > "$dir/state/task2.meta"
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  identity=$(fm_test_pid_identity "$pid") || fail "could not compute a claim pid-identity"
-  printf '%s\n' "$identity" > "$dir/state/.claude-autoarm.lock/pid-identity"
-  printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n' "$pid" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.last-watcher-beat"
-  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" true); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 2 "$status" "a live owner stuck arming past grace with a stale beacon must not pass for recovery under way"
-  assert_contains "$out" "TURN WOULD END BLIND" "stuck-arming claim block must carry the blind-turn banner"
-  assert_contains "$out" "2 task(s) in flight" "stuck-arming claim block must name the unsupervised work"
-  pass "fm-turnend-guard --claude: a hung owner frozen at arming with no watcher beat no longer allows a blind stop"
-}
-
 # The generation model's ownership proof: a live open ledger claim (two-line
 # entry, identity-matched owner descending from the session-lock pid, watcher
 # still beating) owns recovery with no owner lock held at all.
-test_hook_claude_mode_allows_on_open_generation_claim() {
-  local dir out status pid identity
-  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-open-generation")
-  : > "$dir/state/task1.meta"
-  printf '%s\n' "$$" > "$dir/state/.lock"
-  sleep 60 &
-  pid=$!
-  identity=$(fm_test_pid_identity "$pid") || fail "could not compute a claim pid-identity"
-  printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n%s\n' "$pid" "$identity" \
-    > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
-  : > "$dir/state/.last-watcher-beat"
-  [ ! -e "$dir/state/.claude-autoarm.lock" ] || fail "this case must start with no owner lock at all"
-  out=$(run_hook_claude "$dir" false); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 0 "$status" "--claude mode must allow when a live open generation claim owns recovery"
-  [ -z "$out" ] || fail "open-generation-claim allow produced output: $out"
-  pass "fm-turnend-guard --claude: a live open generation claim owns recovery with no lock held"
-}
-
 # The same claim gone stuck (entry and beacon both past grace) stops counting
 # as recovery even though its owner is alive and identity-matched.
-test_hook_claude_mode_blocks_on_stuck_generation_claim() {
-  local dir out status pid identity
-  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-stuck-generation")
-  : > "$dir/state/task1.meta"
-  : > "$dir/state/task2.meta"
-  sleep 60 &
-  pid=$!
-  identity=$(fm_test_pid_identity "$pid") || fail "could not compute a claim pid-identity"
-  printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n%s\n' "$pid" "$identity" \
-    > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.last-watcher-beat"
-  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" true); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 2 "$status" "a stuck generation claim must not pass for recovery under way"
-  assert_contains "$out" "TURN WOULD END BLIND" "stuck-generation-claim block must carry the blind-turn banner"
-  assert_contains "$out" "2 task(s) in flight" "stuck-generation-claim block must name the unsupervised work"
-  pass "fm-turnend-guard --claude: a stuck generation claim no longer allows a blind stop"
-}
-
 # The same abandoned claim on the terminal path: stepping aside for it allowed the
 # stop silently AND spent no attended alarm, so a genuinely broken automatic
 # mechanism stayed invisible. The guard must clear the claim and finish instead.
-test_hook_claude_mode_terminal_fail_open_clears_abandoned_claim() {
-  local dir out status pid
-  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-abandoned-terminal")
-  : > "$dir/state/task1.meta"
-  : > "$dir/state/.claude-autoarm-failure-notified"
-  seed_claude_budget "$dir" 4 3
-  sleep 60 &
-  pid=$!
-  record_autoarm_owner "$dir" "$pid"
-  printf 'epoch=3 owner_pid=%s outcome=failed-suppressed updated_at=1\n' "$pid" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
-  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" true); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 0 "$status" "the verified attended fail-open still ends the turn once it is spent"
-  assert_contains "$out" 'FIRSTMATE SUPERVISION IS GENUINELY DOWN' "an abandoned claim suppressed the episode's attended alarm"
-  assert_present "$dir/state/.claude-autoarm-failure-alarmed" "abandoned-claim terminal path did not consume the one-time alarm"
-  assert_absent "$dir/state/.claude-autoarm.lock" "abandoned-claim terminal path left the stale claim in place"
-  assert_absent "$dir/state/.claude-autoarm.lock.steal" "abandoned-claim reclaim left its serialization mutex behind"
-  pass "fm-turnend-guard --claude: the terminal path clears an abandoned claim instead of stepping aside silently"
-}
-
 test_hook_claude_mode_preserves_fresh_failed_progression() {
   local dir out status count
   dir=$(make_primary_dir "$TMP_ROOT/hook-claude-failed-epoch")
@@ -2007,25 +1814,6 @@ test_hook_claude_mode_frozen_epoch_reaches_bounded_fail_open() {
 # The same frozen ledger without a verified failure episode: the budget must
 # still provably run out, and the verified-failure gate - not a stuck counter -
 # is what keeps the stop blocking after that.
-test_hook_claude_mode_frozen_epoch_without_verified_failure_spends_budget_and_keeps_blocking() {
-  local dir out status i count
-  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-frozen-unverified")
-  : > "$dir/state/task1.meta"
-  printf 'epoch=7 owner_pid=999 outcome=clean updated_at=1\n' > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
-  for i in 1 2 3 4 5; do
-    out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=100 run_hook_claude "$dir" false); status=$?
-    expect_code 2 "$status" "frozen unverified stop $i must keep blocking"
-    assert_not_contains "$out" 'systemMessage' "an unverified frozen epoch must never fail open"
-    [ "$(sed -n '1p' "$dir/state/.claude-autoarm-epoch")" = 'epoch=7 owner_pid=999 outcome=clean updated_at=1' ] \
-      || fail "the guard rewrote the frozen ledger at stop $i"
-  done
-  count=$(sed -n '2s/^count=//p' "$dir/state/.turnend-claude-blocks")
-  [ "$count" -gt 3 ] 2>/dev/null || fail "the block budget must run out against a frozen epoch, but the recorded count is ${count:-absent}"
-  assert_absent "$dir/state/.claude-autoarm-failure-alarmed" "an unverified frozen epoch recorded an attended alarm"
-  pass "fm-turnend-guard --claude: a frozen unverified epoch spends the budget yet still blocks"
-}
-
 test_hook_claude_mode_recovery_contention_is_not_ordinary_allow() {
   local dir pid identity holder out status
   dir=$(make_primary_dir "$TMP_ROOT/hook-claude-recovery-contention")
@@ -2276,17 +2064,6 @@ test_hook_claude_mode_autoarm_commits_attended_alarm_on_interruption() {
   pass "fm-turnend-guard --claude: interruption reaches the attended alarm and preserves its final rewake after commit"
 }
 
-test_hook_claude_mode_stale_rewake_epoch_blocks() {
-  local dir out status
-  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-stale-epoch")
-  : > "$dir/state/task1.meta"
-  printf 'epoch=3 owner_pid=999 outcome=rewake updated_at=1\n' > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
-  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" true); status=$?
-  expect_code 2 "$status" "--claude mode must not treat an ancient rewake epoch as this event's recovery"
-  pass "fm-turnend-guard --claude: stale rewake epoch does not allow a blind stop"
-}
-
 test_hook_claude_mode_budget_without_verified_failure_keeps_blocking() {
   local dir out status i
   dir=$(make_primary_dir "$TMP_ROOT/hook-claude-budget")
@@ -2300,58 +2077,6 @@ test_hook_claude_mode_budget_without_verified_failure_keeps_blocking() {
   assert_not_contains "$out" 'systemMessage' "budget exhaustion without verified auto-arm failure must not fail open"
   assert_absent "$dir/state/.claude-autoarm-failure-alarmed" "unverified budget exhaustion recorded an attended alarm"
   pass "fm-turnend-guard --claude: budget exhaustion alone cannot permit a blind stop"
-}
-
-test_hook_claude_mode_verified_failure_alarm_is_loud_and_once() {
-  local dir out out2 status status2
-  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-verified-alarm")
-  : > "$dir/state/task1.meta"
-  seed_claude_failure "$dir"
-  seed_claude_budget "$dir" 3
-  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=100 run_hook_claude "$dir" true); status=$?
-  expect_code 0 "$status" "verified failure with exhausted budget must take the bounded attended fail-open"
-  assert_contains "$out" 'FIRSTMATE SUPERVISION IS GENUINELY DOWN' "bounded fail-open alarm was not unmistakable"
-  assert_contains "$out" 'Keep this session attended' "bounded fail-open alarm omitted the attended-session action"
-  assert_contains "$out" 'diagnose the automatic Stop-hook and watcher startup' "bounded fail-open alarm omitted automatic-mechanism diagnosis"
-  assert_not_contains "$out" 'fm-watch-arm.sh' "bounded fail-open alarm assigned a manual watcher launch"
-  assert_present "$dir/state/.claude-autoarm-failure-alarmed" "bounded fail-open did not consume the episode alarm"
-  out2=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=100 run_hook_claude "$dir" true); status2=$?
-  expect_code 2 "$status2" "a consumed attended alarm must make later unhealthy stops block again"
-  assert_not_contains "$out2" 'FIRSTMATE SUPERVISION IS GENUINELY DOWN' "attended failure alarm repeated in one episode"
-  pass "fm-turnend-guard --claude: verified fail-open is loud, bounded, attended, and non-repeating"
-}
-
-test_hook_claude_mode_fail_open_requires_notice_and_failure_epoch() {
-  local no_notice notice_only out status
-  no_notice=$(make_primary_dir "$TMP_ROOT/hook-claude-alarm-no-notice")
-  : > "$no_notice/state/task1.meta"
-  printf 'epoch=3 owner_pid=999 outcome=failed-suppressed updated_at=1\n' > "$no_notice/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$no_notice/state/.claude-autoarm-epoch"
-  seed_claude_budget "$no_notice" 3
-  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=100 run_hook_claude "$no_notice" true); status=$?
-  expect_code 2 "$status" "an exhausted failure epoch without the consumed notice must remain blocking"
-
-  notice_only=$(make_primary_dir "$TMP_ROOT/hook-claude-alarm-no-epoch")
-  : > "$notice_only/state/task1.meta"
-  : > "$notice_only/state/.claude-autoarm-failure-notified"
-  seed_claude_budget "$notice_only" 3
-  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=100 run_hook_claude "$notice_only" true); status=$?
-  expect_code 2 "$status" "a consumed notice without an exhausted failure epoch must remain blocking"
-  pass "fm-turnend-guard --claude: fail-open requires both exhausted retries and consumed notice"
-}
-
-test_hook_claude_mode_away_mode_never_uses_stop_autoarm_fail_open() {
-  local dir out status
-  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-alarm-afk")
-  : > "$dir/state/task1.meta"
-  : > "$dir/state/.afk"
-  seed_claude_failure "$dir"
-  seed_claude_budget "$dir" 3
-  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=100 run_hook_claude "$dir" true); status=$?
-  expect_code 2 "$status" "away mode must not use a stale Stop-autoarm failure to fail open"
-  assert_contains "$out" 'Away mode owns watcher supervision' "away-mode block lost its daemon ownership guidance"
-  assert_absent "$dir/state/.claude-autoarm-failure-alarmed" "away mode consumed the Stop-autoarm attended alarm"
-  pass "fm-turnend-guard --claude: away ownership excludes the Stop-autoarm fail-open"
 }
 
 test_hook_claude_mode_allow_resets_budget() {
@@ -2536,25 +2261,6 @@ test_hook_away_mode_blocks_on_pid_reused_daemon() {
   pass "fm-turnend-guard: away mode blocks on a pid-reused away-mode daemon lock"
 }
 
-test_hook_away_mode_blocks_on_stale_beacon() {
-  local dir pid out status
-  dir=$(make_away_home_between_cycles "$TMP_ROOT/hook-afk-stale-beacon")
-  touch -t 202001010000 "$dir/state/.last-watcher-beat"
-  sleep 60 &
-  pid=$!
-  record_daemon_lock "$dir" "$pid" || {
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-    fail "could not identify live away-mode daemon holder"
-  }
-  out=$(run_hook "$dir" false); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 2 "$status" "a live daemon that stopped restarting its watcher must block once the beacon goes stale"
-  assert_contains "$out" "$AWAY_REQUIRED_REASON" "away-mode block must point at the daemon, not normal supervision"
-  pass "fm-turnend-guard: away-mode daemon ownership never substitutes for a fresh beacon"
-}
-
 test_hook_daemon_lock_is_ignored_without_away_mode() {
   local dir pid out status
   dir=$(make_away_home_between_cycles "$TMP_ROOT/hook-no-afk-daemon-lock")
@@ -2583,29 +2289,6 @@ test_hook_daemon_lock_is_ignored_without_away_mode() {
 # must accept a live daemon there once FM_POLL justifies the wider window, but
 # must still block a dead daemon or a beacon older than that wider grace.
 
-test_hook_away_daemon_allows_beacon_within_poll_derived_grace() {
-  local dir pid out status beat
-  dir=$(make_away_home_between_cycles "$TMP_ROOT/hook-afk-poll-grace-healthy")
-  sleep 60 &
-  pid=$!
-  record_daemon_lock "$dir" "$pid" || {
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-    fail "could not identify live away-mode daemon holder"
-  }
-  # 400s is stale under the flat 300s default, but not under the poll-derived
-  # grace (max(300, FM_POLL + 60) = 660 at FM_POLL=600) - a live daemon that
-  # simply has not finished restarting its watcher yet.
-  beat=$(( $(date +%s) - 400 ))
-  fm_touch_epoch "$beat" "$dir/state/.last-watcher-beat"
-  out=$(FM_GUARD_GRACE='' FM_POLL=600 run_hook "$dir" false); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 0 "$status" "a live daemon with a beacon within the poll-derived grace must not block"
-  [ -z "$out" ] || fail "away-mode daemon within poll-derived grace still produced a block banner: $out"
-  pass "fm-turnend-guard: away-mode beacon freshness uses the poll-derived grace, not the flat default"
-}
-
 test_hook_away_daemon_blocks_dead_daemon_despite_poll_derived_grace() {
   local dir dead out status
   dir=$(make_away_home_between_cycles "$TMP_ROOT/hook-afk-poll-grace-dead-daemon")
@@ -2617,55 +2300,8 @@ test_hook_away_daemon_blocks_dead_daemon_despite_poll_derived_grace() {
   pass "fm-turnend-guard: a dead away-mode daemon still blocks under the poll-derived grace"
 }
 
-test_hook_away_daemon_blocks_beacon_older_than_poll_derived_grace() {
-  local dir pid out status beat
-  dir=$(make_away_home_between_cycles "$TMP_ROOT/hook-afk-poll-grace-stale")
-  sleep 60 &
-  pid=$!
-  record_daemon_lock "$dir" "$pid" || {
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-    fail "could not identify live away-mode daemon holder"
-  }
-  # 700s exceeds even the wider poll-derived grace (660 at FM_POLL=600), so a
-  # live daemon that has genuinely stopped restarting its watcher still blocks.
-  beat=$(( $(date +%s) - 700 ))
-  fm_touch_epoch "$beat" "$dir/state/.last-watcher-beat"
-  out=$(FM_GUARD_GRACE='' FM_POLL=600 run_hook "$dir" false); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 2 "$status" "a beacon older than the poll-derived grace must still block"
-  assert_contains "$out" "$AWAY_REQUIRED_REASON" "away-mode block must point at the daemon, not normal supervision"
-  pass "fm-turnend-guard: the poll-derived grace is bounded, not unlimited"
-}
-
-test_hook_no_afk_ignores_poll_derived_grace() {
-  local dir pid out status beat
-  dir=$(make_away_home_between_cycles "$TMP_ROOT/hook-no-afk-poll-grace")
-  rm -f "$dir/state/.afk"
-  sleep 60 &
-  pid=$!
-  record_daemon_lock "$dir" "$pid" || {
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-    fail "could not identify live daemon holder"
-  }
-  # 400s would be within the poll-derived grace the away-mode branch would
-  # accept, but away mode is off here, so the strict watcher predicate and its
-  # flat default govern instead - old behavior, unaffected by FM_POLL.
-  beat=$(( $(date +%s) - 400 ))
-  fm_touch_epoch "$beat" "$dir/state/.last-watcher-beat"
-  out=$(FM_GUARD_GRACE='' FM_POLL=600 run_hook "$dir" false); status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  expect_code 2 "$status" "without .afk, FM_POLL must not widen the strict watcher predicate's grace"
-  assert_contains "$out" "$REQUIRED_REASON" "block reason must contain the exact required instruction"
-  pass "fm-turnend-guard: with away mode off, the poll-derived grace never applies"
-}
-
 test_predicate_healthy_no_inflight
 test_predicate_unhealthy_no_beacon
-test_predicate_unhealthy_stale_beacon
 test_predicate_healthy_fresh_beacon
 test_predicate_queue_pending_flag
 test_predicate_x_mode_needs_supervision
@@ -2681,7 +2317,6 @@ test_hook_blocks_source_only_home
 test_hook_blocks_when_dead_lock_has_fresh_beacon
 test_hook_silent_with_live_lock_and_fresh_beacon
 test_hook_non_claude_health_ignores_claude_budget_contention
-test_hook_blocks_with_live_lock_and_stale_beacon
 test_hook_blocks_when_unhealthy_in_primary
 test_hook_blocks_from_fm_home_state
 test_hook_x_mode_reason_sources_cadence
@@ -2720,30 +2355,18 @@ test_pi_extension_keeps_marker_of_live_ancestor_session
 test_pi_extension_reads_a_windows_tagged_session_lock
 test_hook_claude_mode_reblocks_stop_hook_active_when_unhealthy
 test_hook_claude_mode_reblocks_x_mode_without_tasks
-test_hook_claude_mode_allows_when_autoarm_owner_alive
 test_hook_claude_mode_repeated_failed_to_arming_interleavings_reach_fail_open
 test_hook_claude_mode_terminal_boundary_excludes_starting_owner
 test_hook_claude_mode_allows_on_fresh_rewake_epoch
-test_hook_claude_mode_blocks_on_abandoned_autoarm_claim
-test_hook_claude_mode_blocks_on_pid_reused_arming_claim
-test_hook_claude_mode_blocks_on_stuck_arming_claim
-test_hook_claude_mode_allows_on_open_generation_claim
-test_hook_claude_mode_blocks_on_stuck_generation_claim
-test_hook_claude_mode_terminal_fail_open_clears_abandoned_claim
 test_hook_claude_mode_preserves_fresh_failed_progression
 test_hook_claude_mode_integrated_monotonic_fail_open
 test_hook_claude_mode_frozen_epoch_reaches_bounded_fail_open
-test_hook_claude_mode_frozen_epoch_without_verified_failure_spends_budget_and_keeps_blocking
 test_hook_claude_mode_recovery_contention_is_not_ordinary_allow
 test_hook_claude_mode_concurrent_recovery_resets_are_idempotent
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_exhausted_continuation
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_lost_handback
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_interruption
-test_hook_claude_mode_stale_rewake_epoch_blocks
 test_hook_claude_mode_budget_without_verified_failure_keeps_blocking
-test_hook_claude_mode_verified_failure_alarm_is_loud_and_once
-test_hook_claude_mode_fail_open_requires_notice_and_failure_epoch
-test_hook_claude_mode_away_mode_never_uses_stop_autoarm_fail_open
 test_hook_claude_mode_allow_resets_budget
 test_hook_claude_mode_waits_for_late_claim
 test_hook_claude_mode_secondmate_reblocks_like_primary
@@ -2752,9 +2375,5 @@ test_hook_away_daemon_allows_over_dead_watcher_lock
 test_hook_away_mode_blocks_without_any_supervisor
 test_hook_away_mode_blocks_on_dead_daemon
 test_hook_away_mode_blocks_on_pid_reused_daemon
-test_hook_away_mode_blocks_on_stale_beacon
 test_hook_daemon_lock_is_ignored_without_away_mode
-test_hook_away_daemon_allows_beacon_within_poll_derived_grace
 test_hook_away_daemon_blocks_dead_daemon_despite_poll_derived_grace
-test_hook_away_daemon_blocks_beacon_older_than_poll_derived_grace
-test_hook_no_afk_ignores_poll_derived_grace

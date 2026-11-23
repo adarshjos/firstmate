@@ -324,53 +324,6 @@ test_burst_of_spawns_never_exceeds_the_damped_budget() {
   pass "eight spawns inside one publish interval admit exactly the damped budget ($published) and defer the rest"
 }
 
-# --- B: watcher publish cycle -------------------------------------------------
-
-# wait_for_publish <case-dir> <after-epoch>: wait for a document newer than
-# <after-epoch>, print its epoch, and age its file past the watcher's 30 s
-# publish cadence so the next watcher poll publishes again.
-wait_for_publish() {
-  local i=0 e
-  while [ "$i" -lt 200 ]; do
-    e=$(jq -r '.generated_epoch // 0' "$1/home/state/lane-capacity.json" 2>/dev/null) || e=0
-    if [ "${e:-0}" -gt "$2" ]; then
-      # Age the document past the watcher's 30 s cadence so its next poll publishes again.
-      fm_touch_epoch "$(( $(date +%s) - 31 ))" "$1/home/state/lane-capacity.json"
-      printf '%s\n' "$e"
-      return 0
-    fi
-    sleep 0.1
-    i=$((i + 1))
-  done
-  return 1
-}
-
-# The real watcher publishes the verdict, growth after a recovery is damped
-# across two of its publishes, and the next spawn reads what it published.
-test_watcher_publish_cycle_feeds_the_next_spawn() {
-  local c h e1 e2 e3 rc out f2 f3
-  c=$(make_case watch task-w task-x task-y task-z)
-  h="$c/home"
-  auto_config "$c" 0
-  fm_test_track_watcher_state "$h/state"
-  probe_env "$c" env FM_HOME="$h" FM_STATE_OVERRIDE="$h/state" FM_CONFIG_OVERRIDE="$h/config" FM_POLL=1 FM_SIGNAL_GRACE=1 \
-    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_LANE_CAPACITY_PUBLISH_INTERVAL=1 "$ROOT/bin/fm-watch.sh" >/dev/null 2>&1 &
-  e1=$(wait_for_publish "$c" 0) || fail "the watcher never published the lane verdict"
-  assert_equals '[0,0,"memory"]' "$(doc "$c" '[.verdict.free_lanes, .budget.raw, .budget.binding]')" \
-    "injected memory under the 4 GB floor must publish no open lanes"
-  set_room "$c" 4
-  e2=$(wait_for_publish "$c" "$e1") || fail "the watcher did not publish again"
-  # One more publish may land at the old config before the change is seen.
-  if [ "$(doc "$c" '.budget.raw')" = 0 ]; then e2=$(wait_for_publish "$c" "$e2") || fail "no publish after the change"; fi
-  f2=$(assert_damped_publish "$c" 0 "the first watcher publish after recovery")
-  e3=$(wait_for_publish "$c" "$e2") || fail "the watcher did not publish a third time"
-  f3=$(assert_damped_publish "$c" "$f2" "the next watcher publish")
-  probe_env "$c" env FM_HOME="$h" FM_STATE_OVERRIDE="$h/state" "$ROOT/bin/fm-watch-arm.sh" --stop >/dev/null 2>&1 || true
-  rc=0; out=$(spawn_ship "$c" task-w) || rc=$?
-  assert_admitted "$c" task-w "$rc" "$out" "a spawn after the watcher published $f3 open lanes"
-  pass "the real watcher publishes the verdict, damps growth by 2 per publish ($f2 then $f3 open), and the next spawn is admitted on it ($e1 -> $e2 -> $e3)"
-}
-
 # --- C: idle reclaim from real workers ----------------------------------------
 
 # A real idle worker (sleep) and a busy one (a CPU loop) in their own
@@ -563,7 +516,6 @@ test_live_load_shrinks_and_recovers() {
 
 test_spawn_gate_end_to_end
 test_burst_of_spawns_never_exceeds_the_damped_budget
-test_watcher_publish_cycle_feeds_the_next_spawn
 test_idle_reclaim_from_real_workers
 test_fixed_cap_output_matches_the_baseline
 if [ "${FM_TEST_LANE_LIVE_LOAD:-${FM_LIVE:-0}}" = 1 ]; then

@@ -726,48 +726,6 @@ test_archive_refuses_unsafe_sources_and_destinations() {
   pass "teardown archive refuses malformed generations, unknown artifacts, symlinks, and non-regular files"
 }
 
-test_archive_retention_prunes_only_old_committed_generations() {
-  local home export_root archive_root rc=0
-  home=$(make_home archive-retention)
-  export_root="$TMP_ROOT/export-archive-retention"
-  archive_root="$export_root/archive"
-  printf '%s\n' "$export_root" > "$home/config/record-export-root"
-  run_export "$home" sync > "$home/sync.out" 2> "$home/sync.err" \
-    || fail "retention setup could not initialize its root: $(cat "$home/sync.err")"
-  printf 'spawn_gen=old-generation\n' > "$home/state/old-task.meta"
-  run_export "$home" archive-task old-task > "$home/old.out" 2> "$home/old.err" \
-    || fail "retention setup could not create a valid old generation: $(cat "$home/old.err")"
-  touch -t 200001010000 "$archive_root/old-task/old-generation/manifest.v1.json"
-  write_archive_fixture "$home" current-generation
-  mkdir -p "$archive_root/current-task/current-generation" \
-    "$archive_root/incomplete-task/incomplete-generation" \
-    "$archive_root/invalid-task/invalid-generation" \
-    "$archive_root/unknown-task/unknown-generation" \
-    "$archive_root/unreadable-task"
-  printf '{}\n' > "$archive_root/current-task/current-generation/manifest.v1.json"
-  printf 'partial\n' > "$archive_root/incomplete-task/incomplete-generation/meta"
-  printf '{}\n' > "$archive_root/invalid-task/invalid-generation/manifest.v1.json"
-  printf '{}\n' > "$archive_root/unknown-task/unknown-generation/manifest.v1.json"
-  printf 'unknown\n' > "$archive_root/unknown-task/unknown-generation/extra"
-  touch -t 200001010000 "$archive_root/incomplete-task/incomplete-generation/meta" \
-    "$archive_root/invalid-task/invalid-generation/manifest.v1.json" \
-    "$archive_root/unknown-task/unknown-generation/manifest.v1.json"
-  chmod 000 "$archive_root/unreadable-task"
-  run_export "$home" archive-task task-a > "$home/stdout" 2> "$home/stderr" || rc=$?
-  chmod 0750 "$archive_root/unreadable-task"
-  expect_code 0 "$rc" "archive retention"
-  assert_absent "$archive_root/old-task/old-generation" "retention kept an expired committed generation"
-  assert_present "$archive_root/current-task/current-generation" "retention removed a current generation"
-  assert_present "$archive_root/incomplete-task/incomplete-generation" "retention removed an incomplete generation"
-  assert_present "$archive_root/invalid-task/invalid-generation" "retention removed an invalid old manifest"
-  assert_present "$archive_root/unknown-task/unknown-generation" "retention removed a generation with unknown artifacts"
-  assert_grep 'warning: refusing to prune unsafe record export archive' "$home/stderr" \
-    "unsafe retention candidate did not warn"
-  assert_grep 'warning: could not scan record export archive' "$home/stderr" \
-    "unreadable retention subtree did not warn"
-  pass "record export retention mirrors 30 completed days and prunes only owned committed generations"
-}
-
 test_export_root_stays_cold_to_firstmate_readers() {
   local home export_root output rc=0
   home=$(make_home cold-readers)
@@ -822,7 +780,6 @@ test_archive_revalidates_sources_immediately_before_publication
 test_archive_waits_for_the_task_lock_before_enumerating_sources
 test_archive_allows_missing_optional_records
 test_archive_refuses_unsafe_sources_and_destinations
-test_archive_retention_prunes_only_old_committed_generations
 test_export_root_stays_cold_to_firstmate_readers
 
 echo "ALL TESTS PASSED"

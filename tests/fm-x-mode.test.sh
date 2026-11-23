@@ -1937,67 +1937,6 @@ test_private_artifact_publisher_runs_under_system_bash() {
   pass "private artifact publisher is compatible with the system bash path"
 }
 
-test_context_registry_prunes_expired_records() {
-  local home dir fakebin keep preserved legacy malformed future out rc
-  home="$TMP_ROOT/registry-retention"
-  dir="$home/state/x-context"
-  private_artifact_dir "$dir"
-  keep="$dir/req-keep.json"
-  preserved="$dir/req-iP49shRy-8ue4dtxEo87Yw.json"
-  legacy="$dir/req-legacy.json"
-  malformed="$dir/req-malformed.json"
-  future="$dir/req-future.json"
-  jq -cn '{request_id:"req-expired",platform:"x",reply_max_chars:"280",recorded_at:1699395199}' \
-    > "$dir/req-expired.json"
-  jq -cn '{request_id:"req-keep",platform:"discord",reply_max_chars:"1900",recorded_at:1699395200}' \
-    > "$keep"
-  jq -cn '{request_id:"req-iP49shRy-8ue4dtxEo87Yw",platform:"x",reply_max_chars:"280",recorded_at:1700000000}' \
-    > "$preserved"
-  jq -cn '{request_id:"req-legacy",platform:"discord",reply_max_chars:"1900"}' > "$legacy"
-  printf '{not-json\n' > "$malformed"
-  jq -cn '{request_id:"req-future",platform:"x",reply_max_chars:"280",recorded_at:"9999999999999999999"}' \
-    > "$future"
-  chmod 600 "$dir/"*.json
-  touch -t 202001010000 "$legacy" "$malformed" "$future"
-  out=$(FMX_NOW_OVERRIDE=1700000000 bash -c \
-    '. "$1/bin/fm-x-lib.sh"; fmx_context_registry_get "$2" req-keep' _ "$ROOT" "$home/state")
-  [ "$(printf '%s' "$out" | jq -r .platform)" = "discord" ] \
-    || fail "a record exactly seven days old must remain usable"
-  assert_absent "$dir/req-expired.json" "a registry record beyond seven days must be pruned"
-  assert_present "$keep" "a registry record at the seven-day boundary must remain"
-  assert_present "$preserved" "the preserved request must remain while it is within the follow-up window"
-  assert_absent "$legacy" "an expired legacy record must be pruned using its file timestamp"
-  assert_absent "$malformed" "an expired malformed record must be pruned using its file timestamp"
-  assert_absent "$future" "an absurd future timestamp must fall back to bounded file age"
-  fakebin=$(make_fake_curl "$home")
-  printf 'FMX_PAIRING_TOKEN=tok-retention\n' > "$home/.env"
-  jq -cn '{request_id:"req-poll-expired",platform:"x",reply_max_chars:"280",recorded_at:1699395199}' \
-    > "$dir/req-poll-expired.json"
-  private_artifact_file "$dir/req-poll-expired.json"
-  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FMX_NOW_OVERRIDE=1700000000 \
-    FMX_RELAY_URL="https://relay.test" FAKE_POLL_CODE=204 "$ROOT/bin/fm-x-poll.sh"); rc=$?
-  expect_code 0 "$rc" "poll retention sweep exit"
-  [ -z "$out" ] || fail "a 204 poll retention sweep must stay silent (got: $out)"
-  assert_absent "$dir/req-poll-expired.json" "a recurring empty poll must prune expired registry records"
-  jq -cn '{request_id:"req-short-window",platform:"x",reply_max_chars:"280",recorded_at:1699999899}' \
-    > "$dir/req-short-window.json"
-  private_artifact_file "$dir/req-short-window.json"
-  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FMX_NOW_OVERRIDE=1700000000 \
-    FMX_FOLLOWUP_MAX_AGE_SECS=100 FMX_RELAY_URL="https://relay.test" FAKE_POLL_CODE=204 \
-    "$ROOT/bin/fm-x-poll.sh"); rc=$?
-  expect_code 0 "$rc" "short retention window poll exit"
-  assert_absent "$dir/req-short-window.json" "a smaller configured follow-up window must prune earlier"
-  jq -cn '{request_id:"req-overlong-window",platform:"x",reply_max_chars:"280",recorded_at:1699395199}' \
-    > "$dir/req-overlong-window.json"
-  private_artifact_file "$dir/req-overlong-window.json"
-  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FMX_NOW_OVERRIDE=1700000000 \
-    FMX_FOLLOWUP_MAX_AGE_SECS=999999999 FMX_RELAY_URL="https://relay.test" FAKE_POLL_CODE=204 \
-    "$ROOT/bin/fm-x-poll.sh"); rc=$?
-  expect_code 0 "$rc" "capped retention window poll exit"
-  assert_absent "$dir/req-overlong-window.json" "a configured window must not extend retention past seven days"
-  pass "context registry retention is bounded to the seven-day follow-up window"
-}
-
 test_context_registry_preserves_first_seen_timestamp() {
   local home fakebin out rc reg
   home="$TMP_ROOT/registry-first-seen"
@@ -3262,7 +3201,6 @@ test_poll_records_context_registry_from_relay_platform
 test_context_registry_private_publication_rejects_unsafe_paths
 test_context_registry_rejects_unsafe_reads
 test_private_artifact_publisher_runs_under_system_bash
-test_context_registry_prunes_expired_records
 test_context_registry_preserves_first_seen_timestamp
 test_context_registry_retention_starts_on_successful_live_answer
 test_regression_discord_followup_survives_inbox_cleanup

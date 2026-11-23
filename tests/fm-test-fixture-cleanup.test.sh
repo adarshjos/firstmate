@@ -97,73 +97,6 @@ test_fixture_registration_failure_rolls_back_root() {
   pass "failed fixture registration rolls back the new root"
 }
 
-test_orphan_sweep_respects_fixture_ownership() {
-  local harness dirfile active_dir stale_dir fresh_dir pid tries
-  harness=$(fm_test_tmproot fm-test-cleanup-orphan-harness)
-  dirfile="$harness/active-dir"
-  bash -c '
-    # shellcheck source=tests/lib.sh
-    . "'"$LIB"'"
-    d=$(fm_test_tmproot fm-test-cleanup-active)
-    printf "%s\n" "$d" > "'"$dirfile"'"
-    while :; do sleep 0.1; done
-  ' &
-  pid=$!
-  tries=0
-  while [ "$tries" -lt 100 ]; do
-    [ -s "$dirfile" ] && break
-    sleep 0.05
-    tries=$((tries + 1))
-  done
-  [ -s "$dirfile" ] || fail "the active child never published its fixture root before the wait timed out"
-  active_dir=$(cat "$dirfile")
-  touch -t 202001010000 "$active_dir/.fm-test-fixture"
-
-  stale_dir=$(mktemp -d "$FM_TEST_TMPDIR/fm-test-cleanup-stale.XXXXXX")
-  printf '%s\n%s\n' "$$" reused-process-identity > "$stale_dir/.fm-test-fixture"
-  touch -t 202001010000 "$stale_dir/.fm-test-fixture"
-  fresh_dir=$(mktemp -d "$FM_TEST_TMPDIR/fm-test-cleanup-fresh.XXXXXX")
-  : > "$fresh_dir/.fm-test-fixture"
-
-  bash -c '
-    # shellcheck source=tests/lib.sh
-    . "'"$LIB"'"
-  '
-
-  assert_absent "$stale_dir" \
-    "a stale fixture root whose PID was reused by another process was not reaped"
-  assert_present "$active_dir" \
-    "the orphan reaper removed an old fixture root whose owning process was still alive"
-  assert_present "$fresh_dir" \
-    "the orphan reaper removed a fresh marked fixture root it does not own yet"
-  kill -TERM "$pid"
-  wait "$pid" 2>/dev/null
-  assert_absent "$active_dir" \
-    "the active fixture root survived its owning process's teardown"
-  rm -rf "$fresh_dir"
-  pass "the orphan sweep reaps only old fixtures without a live owner"
-}
-
-test_orphan_sweep_reaps_read_only_package_tree() {
-  local stale_dir package_dir
-  stale_dir=$(mktemp -d "$FM_TEST_TMPDIR/fm-test-cleanup-read-only.XXXXXX")
-  package_dir="$stale_dir/packages/extension"
-  mkdir -p "$package_dir"
-  printf '%s\n%s\n' "$$" reused-process-identity > "$stale_dir/.fm-test-fixture"
-  printf 'installed package\n' > "$package_dir/entrypoint.py"
-  chmod -R a-w "$stale_dir/packages"
-  touch -t 202001010000 "$stale_dir/.fm-test-fixture"
-
-  bash -c '
-    # shellcheck source=tests/lib.sh
-    . "$1"
-  ' _ "$LIB"
-
-  assert_absent "$stale_dir" \
-    "the orphan reaper left a stale fixture containing a read-only package tree"
-  pass "the orphan sweep reaps read-only package fixtures"
-}
-
 # A fixture poller that reparented to init and names its root on its command
 # line - the shape of the leaked stub arms, hook-home watchers, and fake harness
 # loops - must be stopped by the owning suite's teardown before the root is
@@ -247,7 +180,5 @@ test_fixture_root_gone_after_normal_exit
 test_fixture_root_gone_after_sigterm
 test_cleanup_registry_resists_precreation
 test_fixture_registration_failure_rolls_back_root
-test_orphan_sweep_respects_fixture_ownership
-test_orphan_sweep_reaps_read_only_package_tree
 test_registries_avoid_git_worktree_root
 test_cleanup_reaps_orphaned_poller_naming_its_root

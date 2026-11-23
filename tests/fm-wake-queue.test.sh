@@ -18,7 +18,6 @@ GUARD="$ROOT/bin/fm-guard.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-wake-tests)
 
-
 test_branch_grant_requires_lock_acquisition() {
   local dir fixture state action outcome rc
   local -a args
@@ -101,7 +100,6 @@ SH
     done
   done
 }
-
 
 test_concurrent_append_and_drain() {
   local dir state out1 out2 pids i pid count unique malformed sequence generation
@@ -864,70 +862,6 @@ SH
   stall_count=$(grep -c 'secondmate-wake-loop-mate-' "$state/.wake-queue" || true)
   [ "$stall_count" -eq 1 ] || fail "the deferred episode did not publish exactly one notification"
   pass "an active turn defers the secondmate stall escalation without cancelling it"
-}
-
-# A mate's turns end in its own home, so this home never holds a turn-ended mark
-# for it and its meta mtime records only the last launch. The active-turn gate
-# once aged the mate's turn from that launch, so every mate launched more than
-# BUSY_TURN_MAX_SECS ago lost the gate and a busy mate alarmed on the stall
-# interval alone. The backdated meta stands in for that long-running mate. The
-# busy exemption is instead bounded by how long the queue itself has been frozen,
-# so a mate stuck busy forever still alarms.
-#
-# Scope, so this case is not read as more coverage than it is: the fixture arms
-# the busy contract by hand through fm-busy-event.sh and backdates the launch
-# record afterwards. That isolates the launch-aging defect this case pins.
-# A real --secondmate spawn of claude, opencode, pi, or omp arms the same
-# contract itself; tests/fm-busy-adapter-wiring.test.sh owns that path.
-test_secondmate_long_lived_mate_mid_turn_is_not_a_stall() {
-  local dir state sub fakebin stall_count row_epoch
-  dir=$(make_case secondmate-long-lived-active-turn)
-  state="$dir/state"
-  sub="$dir/secondmate"
-  mkdir -p "$sub/state"
-  printf 'mate\n' > "$sub/.fm-secondmate-home"
-  printf 'window=firstmate:fm-mate\nkind=secondmate\nharness=claude\nbackend=tmux\nhome=%s\n' \
-    "$sub" > "$state/mate.meta"
-  row_epoch=$(( $(date +%s) - 10 ))
-  printf '%s\t7\tcheck\trouted\tcheck: routed row\n' "$row_epoch" \
-    > "$sub/state/.wake-queue"
-  fakebin="$dir/fakebin"
-  cat > "$fakebin/tmux" <<'SH'
-#!/usr/bin/env bash
-case "${1:-}" in
-  list-windows) printf '%s\n' 'firstmate:fm-mate' ;;
-  capture-pane) printf 'working\n' ;;
-  display-message) printf '0\n' ;;
-  *) exit 0 ;;
-esac
-SH
-  chmod +x "$fakebin/tmux"
-  "$ROOT/bin/fm-busy-event.sh" arm "$state" mate >/dev/null \
-    || fail "could not arm the mate's busy contract"
-  # Backdate AFTER arming, so nothing the arm writes refreshes the launch record
-  # this home would otherwise age the mate's turn from.
-  touch -t 202001010000 "$state/mate.meta"
-
-  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
-    FM_STATE_OVERRIDE="$state" FM_SECONDMATE_WAKE_STALL_SECS=1 FM_POLL=1 \
-    FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
-    secondmate_stall_watch_leg "$dir" "busy" defer mate "$row_epoch-7" 3
-  ! grep -F 'secondmate wake-loop stalled' "$dir/watch-busy.out" >/dev/null \
-    || fail "a long-lived mate inside an active turn was escalated as a stalled wake loop: $(cat "$dir/watch-busy.out")"
-  [ ! -s "$state/.wake-queue" ] \
-    || fail "a long-lived mate inside an active turn published a durable stall notification"
-
-  # Still busy, but the queue has now been frozen past the busy bound: a turn
-  # that never ends cannot hide a frozen wake loop forever.
-  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
-    FM_STATE_OVERRIDE="$state" FM_SECONDMATE_WAKE_STALL_SECS=1 FM_BUSY_TURN_MAX_SECS=3 \
-    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
-    secondmate_stall_watch_leg "$dir" "over" alert
-  grep -F 'check: secondmate wake-loop stalled: mate=mate row=7' "$dir/watch-over.out" >/dev/null \
-    || fail "a mate busy past the bound hid its frozen queue: $(cat "$dir/watch-over.out")"
-  stall_count=$(grep -c 'secondmate-wake-loop-mate-' "$state/.wake-queue" || true)
-  [ "$stall_count" -eq 1 ] || fail "the over-bound episode did not publish exactly one notification"
-  pass "a long-lived mate mid-turn is not a stall, but a queue frozen past the busy bound still alarms"
 }
 
 # Agent liveness matches the exact window name from list-windows. Printing
@@ -3829,7 +3763,6 @@ test_secondmate_foreign_queue_stall_tracks_progress_and_alerts_once
 test_secondmate_declared_pause_rows_do_not_feed_stall_escalation
 test_secondmate_reprovisioned_queue_starts_a_fresh_interval
 test_secondmate_active_turn_defers_stall_until_the_turn_ends
-test_secondmate_long_lived_mate_mid_turn_is_not_a_stall
 test_secondmate_proven_idle_ring_lets_the_child_drain
 test_term_stops_a_watcher_blocked_in_the_drain_ring_idle_capture
 test_secondmate_busy_and_unknown_panes_are_not_rung

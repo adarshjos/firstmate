@@ -691,8 +691,8 @@ test_local_teardown_preserves_wake_when_home_removal_fails() {
   marker="$home/state/.backlog-handoff-design.wake-pending"
   rec="$home/state/pending-replies/$corr"
   printf 'pending:%s\n' "$corr" > "$marker"
-  cp -p -- "$marker" "$marker_before"
-  cp -p -- "$rec" "$rec_before"
+  cp -- "$marker" "$marker_before"
+  cp -- "$rec" "$rec_before"
   real_rm=$(command -v rm)
   fail_home=$(cd "$sub" && pwd -P)
   cat > "$rm_bin/rm" <<'SH'

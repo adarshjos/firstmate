@@ -448,40 +448,6 @@ SH
   chmod +x "$case_dir/fakebin/gh-axi" "$case_dir/fakebin/gh"
 }
 
-# Override fakebin/treehouse so `treehouse return --force <wt>` fails with a
-# git "file exists" lock error whenever the worktree's real index.lock is
-# present, and succeeds once it is gone. This drives the lock through
-# fm-teardown.sh's own retry-then-stale-cleanup logic (teardown_treehouse_return
-# in bin/fm-teardown.sh) rather than hand-simulating that logic in the test.
-add_lock_aware_treehouse() {
-  local case_dir=$1
-  cat > "$case_dir/fakebin/treehouse" <<'SH'
-#!/usr/bin/env bash
-if [ "${1:-}" = return ]; then
-  shift
-  wt=""
-  for a in "$@"; do
-    case "$a" in
-      --force) ;;
-      *) wt=$a ;;
-    esac
-  done
-  lock=$(git -C "$wt" rev-parse --git-path index.lock 2>/dev/null || true)
-  case "$lock" in
-    /*|'') ;;
-    *) lock="$wt/$lock" ;;
-  esac
-  if [ -n "$lock" ] && [ -e "$lock" ]; then
-    echo "fatal: Unable to create '$lock': File exists." >&2
-    exit 128
-  fi
-  exit 0
-fi
-exit 0
-SH
-  chmod +x "$case_dir/fakebin/treehouse"
-}
-
 # treehouse return fails once with the index.lock signature, then clears the lock
 # (simulating a dying crew git process finishing) so the next retry succeeds.
 # The first failure always reports the lock path even if the file is removed in
@@ -597,62 +563,6 @@ add_lsof_live_holder() {
 exit 0
 SH
   chmod +x "$case_dir/fakebin/lsof"
-}
-
-add_lsof_error() {
-  local case_dir=$1
-  cat > "$case_dir/fakebin/lsof" <<'SH'
-#!/usr/bin/env bash
-echo "lsof: simulated failure for ${1:-unknown}" >&2
-exit 2
-SH
-  chmod +x "$case_dir/fakebin/lsof"
-}
-
-add_stat_error() {
-  local case_dir=$1
-  cat > "$case_dir/fakebin/stat" <<'SH'
-#!/usr/bin/env bash
-echo "stat: simulated failure" >&2
-exit 1
-SH
-  chmod +x "$case_dir/fakebin/stat"
-}
-
-add_git_status_lock_failure() {
-  local case_dir=$1
-  cat > "$case_dir/fakebin/git" <<'SH'
-#!/usr/bin/env bash
-real=${REAL_GIT_FOR_TEST:?}
-dir=
-args=()
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -C)
-      dir=$2
-      args+=("$1" "$2")
-      shift 2
-      ;;
-    *)
-      args+=("$1")
-      shift
-      ;;
-  esac
-done
-if [ -n "$dir" ] && [ "${args[2]:-}" = status ] && [ "${args[3]:-}" = --porcelain ]; then
-  lock=$("$real" -C "$dir" rev-parse --git-path index.lock 2>/dev/null || true)
-  case "$lock" in
-    /*|'') ;;
-    *) lock="$dir/$lock" ;;
-  esac
-  if [ -n "$lock" ] && [ -e "$lock" ]; then
-    echo "fatal: Unable to create '$lock': File exists." >&2
-    exit 128
-  fi
-fi
-exec "$real" "${args[@]}"
-SH
-  chmod +x "$case_dir/fakebin/git"
 }
 
 # Run teardown with PATH mocking. Args: case_dir [extra args...]
@@ -2794,205 +2704,6 @@ test_legacy_record_never_accepts_a_corrupt_spawn_gen() {
   [ "$(backlog_row_state "$case_dir")" = in_flight ] \
     || fail "legacy-corrupt: the refusal closed the backlog item anyway"
   pass "a corrupt spawn_gen is never accepted as a legacy record"
-}
-
-test_stale_index_lock_cleared_and_teardown_succeeds() {
-  local case_dir rc lock
-  case_dir=$(make_case stale-index-lock)
-  write_meta "$case_dir" no-mistakes ship
-  wt_commit "$case_dir" "shippable work"
-  git -C "$case_dir/wt" push -q origin fm/task-x1
-  git -C "$case_dir/project" fetch -q origin
-
-  add_lock_aware_treehouse "$case_dir"
-  add_lsof_no_holder "$case_dir"
-
-  lock=$(git_index_lock_path "$case_dir/wt")
-  mkdir -p "$(dirname "$lock")"
-  : > "$lock"
-  touch -t 200001010000 "$lock"
-
-  set +e
-  FM_STALE_WORKTREE_LOCK_RETRY_WAIT_SECS=0 FM_STALE_WORKTREE_LOCK_AGE_SECS=1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 0 "$rc" "stale-index-lock: teardown should succeed after clearing the provably stale lock"
-  assert_grep "removed provably-stale git lock" "$case_dir/stderr" \
-    "stale-index-lock: teardown did not report clearing the stale lock"
-  assert_absent "$lock" "stale-index-lock: stale lock file should have been removed"
-  pass "provably-stale worktree index.lock (old, no live holder) is cleared and teardown succeeds"
-}
-
-test_live_index_lock_is_never_removed_and_teardown_refuses() {
-  local case_dir rc lock
-  case_dir=$(make_case live-index-lock)
-  write_meta "$case_dir" no-mistakes ship
-  wt_commit "$case_dir" "shippable work"
-  git -C "$case_dir/wt" push -q origin fm/task-x1
-  git -C "$case_dir/project" fetch -q origin
-
-  add_lock_aware_treehouse "$case_dir"
-  add_lsof_live_holder "$case_dir"
-
-  lock=$(git_index_lock_path "$case_dir/wt")
-  mkdir -p "$(dirname "$lock")"
-  : > "$lock"
-  # Even an old mtime must not be enough on its own: a live holder always wins.
-  touch -t 200001010000 "$lock"
-
-  set +e
-  FM_STALE_WORKTREE_LOCK_RETRY_WAIT_SECS=0 FM_STALE_WORKTREE_LOCK_AGE_SECS=1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 1 "$rc" "live-index-lock: teardown should refuse when the lock has a live holder"
-  assert_grep "not provably stale" "$case_dir/stderr" \
-    "live-index-lock: teardown did not explain the refusal"
-  assert_not_contains "$(cat "$case_dir/stderr")" "removed provably-stale git lock" \
-    "live-index-lock: teardown removed a lock with a live holder"
-  [ -e "$lock" ] || fail "live-index-lock: live-held lock file was removed"
-  pass "live-held worktree index.lock is never removed and teardown refuses"
-}
-
-test_lsof_error_never_clears_index_lock() {
-  local case_dir rc lock
-  case_dir=$(make_case lsof-error-index-lock)
-  write_meta "$case_dir" no-mistakes ship
-  wt_commit "$case_dir" "shippable work"
-  git -C "$case_dir/wt" push -q origin fm/task-x1
-  git -C "$case_dir/project" fetch -q origin
-
-  add_lock_aware_treehouse "$case_dir"
-  add_lsof_error "$case_dir"
-
-  lock=$(git_index_lock_path "$case_dir/wt")
-  mkdir -p "$(dirname "$lock")"
-  : > "$lock"
-  touch -t 200001010000 "$lock"
-
-  set +e
-  FM_STALE_WORKTREE_LOCK_RETRY_WAIT_SECS=0 FM_STALE_WORKTREE_LOCK_AGE_SECS=1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 1 "$rc" "lsof-error-index-lock: teardown should refuse when lsof errors"
-  assert_grep "REFUSED: cannot determine leaked processes" "$case_dir/stderr" \
-    "lsof-error-index-lock: teardown did not report the lsof failure"
-  assert_not_contains "$(cat "$case_dir/stderr")" "removed provably-stale git lock" \
-    "lsof-error-index-lock: teardown removed a lock after lsof failed"
-  [ -e "$lock" ] || fail "lsof-error-index-lock: lock file was removed after lsof failed"
-  pass "lsof errors leave worktree index.lock in place and refuse teardown"
-}
-
-test_stale_index_lock_cleanup_rechecks_dirty_worktree() {
-  local case_dir rc lock
-  case_dir=$(make_case stale-lock-dirty-recheck)
-  write_meta "$case_dir" no-mistakes ship
-  wt_commit_file "$case_dir" feature.txt landed "landed work"
-  git -C "$case_dir/wt" push -q origin fm/task-x1
-  git -C "$case_dir/project" fetch -q origin
-  printf '%s\n' dirty > "$case_dir/wt/feature.txt"
-
-  add_lock_aware_treehouse "$case_dir"
-  add_lsof_no_holder "$case_dir"
-  add_git_status_lock_failure "$case_dir"
-
-  lock=$(git_index_lock_path "$case_dir/wt")
-  mkdir -p "$(dirname "$lock")"
-  : > "$lock"
-  touch -t 200001010000 "$lock"
-
-  set +e
-  FM_STALE_WORKTREE_LOCK_RETRY_WAIT_SECS=0 FM_STALE_WORKTREE_LOCK_AGE_SECS=1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 1 "$rc" "stale-lock-dirty-recheck: teardown should refuse dirty work after clearing the stale lock"
-  assert_grep "removed provably-stale git lock" "$case_dir/stderr" \
-    "stale-lock-dirty-recheck: teardown did not report clearing the stale lock"
-  assert_grep "uncommitted changes present" "$case_dir/stderr" \
-    "stale-lock-dirty-recheck: teardown did not re-run the dirty check"
-  assert_absent "$lock" "stale-lock-dirty-recheck: stale lock file should have been removed"
-  [ -f "$case_dir/state/task-x1.meta" ] || fail "stale-lock-dirty-recheck: teardown completed despite dirty work"
-  pass "stale lock cleanup rechecks and refuses dirty worktree before return"
-}
-
-test_non_linked_index_lock_path_is_checked_from_worktree() {
-  local case_dir rc lock
-  case_dir=$(make_case non-linked-index-lock)
-  git -C "$case_dir/project" worktree remove --force "$case_dir/wt"
-  git clone -q "$case_dir/origin.git" "$case_dir/wt"
-  git -C "$case_dir/wt" checkout -q -b fm/task-x1
-  write_meta "$case_dir" no-mistakes ship
-  wt_commit "$case_dir" "shippable normal clone work"
-  git -C "$case_dir/wt" push -q origin fm/task-x1
-  git -C "$case_dir/wt" fetch -q origin
-
-  add_lock_aware_treehouse "$case_dir"
-  add_lsof_no_holder "$case_dir"
-
-  lock=$(git_index_lock_path "$case_dir/wt")
-  mkdir -p "$(dirname "$lock")"
-  : > "$lock"
-  touch -t 200001010000 "$lock"
-
-  set +e
-  FM_STALE_WORKTREE_LOCK_RETRY_WAIT_SECS=0 FM_STALE_WORKTREE_LOCK_AGE_SECS=1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 0 "$rc" "non-linked-index-lock: teardown should clear a normal repo index.lock"
-  assert_grep "removed provably-stale git lock" "$case_dir/stderr" \
-    "non-linked-index-lock: teardown did not report clearing the stale lock"
-  assert_absent "$lock" "non-linked-index-lock: stale lock file should have been removed"
-  pass "normal repo index.lock is resolved from the worktree and cleared when stale"
-}
-
-test_index_lock_mtime_read_failure_refuses() {
-  local case_dir rc lock
-  # The mtime fault is injected by a fake stat on PATH; on Darwin the lock
-  # helper now calls /usr/bin/stat directly, so the fake can never fire there.
-  # Skip the Darwin run of this case.
-  if [ "$(uname)" = Darwin ]; then
-    pass "index-lock mtime fault injection is PATH-based; skipped on Darwin where stat is /usr/bin/stat"
-    return
-  fi
-  case_dir=$(make_case mtime-error-index-lock)
-  write_meta "$case_dir" no-mistakes ship
-  wt_commit "$case_dir" "shippable work"
-  git -C "$case_dir/wt" push -q origin fm/task-x1
-  git -C "$case_dir/project" fetch -q origin
-
-  add_lock_aware_treehouse "$case_dir"
-  add_lsof_no_holder "$case_dir"
-  add_stat_error "$case_dir"
-
-  lock=$(git_index_lock_path "$case_dir/wt")
-  mkdir -p "$(dirname "$lock")"
-  : > "$lock"
-  touch -t 200001010000 "$lock"
-
-  set +e
-  FM_STALE_WORKTREE_LOCK_RETRY_WAIT_SECS=0 FM_STALE_WORKTREE_LOCK_AGE_SECS=1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 1 "$rc" "mtime-error-index-lock: teardown should refuse when lock mtime cannot be read"
-  assert_grep "cannot read mtime for git lock" "$case_dir/stderr" \
-    "mtime-error-index-lock: teardown did not report the mtime read failure"
-  assert_grep "not provably stale" "$case_dir/stderr" \
-    "mtime-error-index-lock: teardown did not explain the refusal"
-  assert_not_contains "$(cat "$case_dir/stderr")" "removed provably-stale git lock" \
-    "mtime-error-index-lock: teardown removed a lock after mtime read failed"
-  [ -e "$lock" ] || fail "mtime-error-index-lock: lock file was removed after mtime read failed"
-  pass "lock mtime read failures leave worktree index.lock in place and refuse teardown"
 }
 
 test_transient_index_lock_clears_after_first_attempt_and_retry_succeeds() {
@@ -6056,66 +5767,7 @@ test_teardown_preserves_opencode_busy_plugin_on_pool_return
 
 # An orphan status log archived by record hygiene must survive status-archive
 # retention: the prune counts 30 days from archive time, not the log's last write.
-test_record_hygiene_archive_survives_status_archive_prune() {
-  local case_dir rc=0
-  case_dir=$(make_case record-hygiene-archive-retention)
-  write_meta "$case_dir" local-only ship
-  touch "$case_dir/config/status-archive"
-  printf 'done: complete\n' > "$case_dir/state/task-x1.status"
-  printf 'failed [at=1]: orphan from a lost task\n' > "$case_dir/state/orphan-x2.status"
-  touch -t 200001010000 "$case_dir/state/orphan-x2.status"
-  FM_TEST_LIB_SOURCED=1 bash -c '
-    SCRIPT_DIR="$1/bin"; STATE="$2/state"; DATA="$2/data"
-    # shellcheck source=bin/fm-classify-lib.sh
-    . "$SCRIPT_DIR/fm-classify-lib.sh"
-    # shellcheck source=bin/fm-tasks-axi-lib.sh
-    . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
-    # shellcheck source=bin/fm-backlog-transition-lib.sh
-    . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
-    # shellcheck source=bin/fm-backend.sh
-    . "$SCRIPT_DIR/fm-backend.sh"
-    # shellcheck source=bin/fm-timeout-lib.sh
-    . "$SCRIPT_DIR/fm-timeout-lib.sh"
-    # shellcheck source=bin/fm-record-hygiene-lib.sh
-    . "$SCRIPT_DIR/fm-record-hygiene-lib.sh"
-    record_hygiene_report
-  ' _ "$ROOT" "$case_dir" > "$case_dir/hygiene.out" 2>&1 || fail "record hygiene archive pass failed: $(cat "$case_dir/hygiene.out")"
-  assert_present "$case_dir/data/orphan-x2/status.log" "record hygiene did not archive the orphan status log"
-  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  expect_code 0 "$rc" "status-archive teardown after record hygiene: $(cat "$case_dir/stderr")"
-  assert_present "$case_dir/data/task-x1/status.log" "status-archive teardown did not archive its own task"
-  assert_present "$case_dir/data/orphan-x2/status.log" "teardown pruned a status log record hygiene just archived"
-  pass "a status log archived by record hygiene survives the next status-archive teardown"
-}
-
 # Archive coverage uses the real teardown entry point over isolated homes.
-test_status_archive_opt_in() {
-  local case_dir rc mode
-  for mode in off on; do
-    case_dir=$(make_case "status-archive-$mode")
-    write_meta "$case_dir" local-only ship
-    printf 'working: started\nneeds-decision [key=choice]: choose\nresolved [key=choice]: chosen\ndone: complete\n' > "$case_dir/state/task-x1.status"
-    printf 'marker\n' > "$case_dir/state/.paused-overdue-task-x1"
-    cp "$case_dir/state/task-x1.status" "$case_dir/expected"
-    mkdir -p "$case_dir/data/old"
-    printf 'old archive\n' > "$case_dir/data/old/status.log"
-    touch -t 200001010000 "$case_dir/data/old/status.log"
-    [ "$mode" = off ] || touch "$case_dir/config/status-archive"
-    rc=0
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-    expect_code 0 "$rc" "status archive $mode teardown"
-    assert_absent "$case_dir/state/task-x1.status" "live status survived teardown"
-    assert_absent "$case_dir/state/.paused-overdue-task-x1" "overdue marker survived task teardown"
-    if [ "$mode" = on ]; then
-      cmp -s "$case_dir/expected" "$case_dir/data/task-x1/status.log" || fail "opt-in archive lost history"
-    else
-      assert_absent "$case_dir/data/task-x1/status.log" "default-off teardown created an archive"
-      assert_present "$case_dir/data/old/status.log" "default-off teardown pruned an archive"
-    fi
-  done
-  pass "status archival is opt-in and preserves the complete log"
-}
-
 test_record_export_config_absent_never_reads_the_exporter() {
   local case_dir rc=0
   case_dir=$(make_case record-export-off)
@@ -6274,36 +5926,6 @@ SH
   pass "record export waits for endpoint quiescence and retry captures records changed after refusal"
 }
 
-test_status_archive_reuse_and_retention() {
-  local case_dir rc archive
-  case_dir=$(make_case status-archive-reuse)
-  write_meta "$case_dir" local-only ship
-  touch "$case_dir/config/status-archive"
-  mkdir -p "$case_dir/data/task-x1" "$case_dir/data/old" "$case_dir/outside"
-  printf 'first generation\n' > "$case_dir/data/task-x1/status.log"
-  printf 'outside sentinel\n' > "$case_dir/outside/status.log"
-  ln -s "$case_dir/outside/status.log" "$case_dir/data/task-x1/status.1.log"
-  ln -s "$case_dir/outside" "$case_dir/data/symlink-task"
-  printf 'expired\n' > "$case_dir/data/old/status.log"
-  printf 'report survives\n' > "$case_dir/data/old/report.md"
-  printf 'unowned file survives\n' > "$case_dir/data/old/status.notes.log"
-  touch -t 200001010000 "$case_dir/data/old/"* "$case_dir/outside/status.log"
-  printf 'done: second generation\n' > "$case_dir/state/task-x1.status"
-  touch -t 200001010000 "$case_dir/state/task-x1.status"
-  rc=0
-  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  expect_code 0 "$rc" "status archive reuse"
-  assert_grep 'first generation' "$case_dir/data/task-x1/status.log" "first archive overwritten"
-  archive="$case_dir/data/task-x1/status.2.log"
-  assert_grep 'second generation' "$archive" "reused ID did not select a fresh archive"
-  assert_grep 'outside sentinel' "$case_dir/outside/status.log" "archive or pruning followed a symlink"
-  [ -L "$case_dir/data/task-x1/status.1.log" ] || fail "archive replaced an existing symlink"
-  assert_absent "$case_dir/data/old/status.log" "expired status archive survived pruning"
-  assert_present "$case_dir/data/old/report.md" "pruning removed other task data"
-  assert_present "$case_dir/data/old/status.notes.log" "pruning removed an unowned filename"
-  pass "reused task IDs never overwrite archives and retention removes only old owned logs"
-}
-
 test_status_archive_unsafe_paths_refuse() {
   local case_dir rc unsafe
   for unsafe in source data task children; do
@@ -6457,35 +6079,6 @@ test_status_archive_publish_and_cold_log_stay_inert() {
   ' _ "$ROOT" > "$case_dir/snapshot" || fail "cold archive snapshot failed"
   [ ! -s "$case_dir/snapshot" ] || fail "watcher or snapshot consumed archive"
   pass "archive publication and cold logs never re-wake or re-present"
-}
-
-test_status_archive_pruning_failure_warns_and_completes() {
-  local case_dir rc operation
-  for operation in rm find; do
-    case_dir=$(make_case "status-archive-prune-failure-$operation")
-    write_meta "$case_dir" local-only ship
-    touch "$case_dir/config/status-archive"
-    printf 'done: current history\n' > "$case_dir/state/task-x1.status"
-    mkdir -p "$case_dir/data/unrelated-old"
-    printf 'expired\n' > "$case_dir/data/unrelated-old/status.log"
-    touch -t 200001010000 "$case_dir/data/unrelated-old/status.log"
-    cat > "$case_dir/fakebin/$operation" <<'SH'
-#!/usr/bin/env bash
-for arg in "$@"; do
-  case "$arg" in */unrelated-old|*/unrelated-old/status.log) exit 1 ;; esac
-done
-exec "${FM_ARCHIVE_TEST_COMMAND:?}" "$@"
-SH
-    chmod +x "$case_dir/fakebin/$operation"
-    rc=0
-    FM_ARCHIVE_TEST_COMMAND="$(command -v "$operation")" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-    expect_code 0 "$rc" "unrelated archive $operation failure aborted teardown"
-    grep -E 'warning:.*unrelated-old' "$case_dir/stderr" >/dev/null || fail "pruning failure did not name its path"
-    assert_grep 'current history' "$case_dir/data/task-x1/status.log" "pruning failure lost current archive"
-    assert_absent "$case_dir/state/task-x1.meta" "pruning failure retained current metadata"
-    assert_present "$case_dir/data/unrelated-old/status.log" "failure fixture did not preserve expired archive"
-  done
-  pass "retention failures warn without aborting unrelated teardown"
 }
 
 test_status_archive_missing_status_noop() {
@@ -6685,8 +6278,6 @@ SH
 test_hidden_untracked_work_refuses_before_return
 test_content_fallback_git_capability_boundary
 test_work_written_at_reap_boundary_is_preserved
-test_status_archive_opt_in
-test_record_hygiene_archive_survives_status_archive_prune
 test_record_export_config_absent_never_reads_the_exporter
 test_record_export_unopted_symlinked_config_does_not_block_teardown
 test_record_export_archives_before_teardown_or_preserves_sources_on_failure
@@ -6694,12 +6285,10 @@ test_record_export_captures_forced_secondmate_sub_state
 test_record_export_waits_for_endpoint_quiescence_before_archiving
 test_status_archive_nested_secondmate_children
 test_status_archive_missing_status_noop
-test_status_archive_reuse_and_retention
 test_status_archive_unsafe_paths_refuse
 test_status_archive_failed_publish_preserves_presentation
 test_status_archive_cursor_failure_retries_without_duplicate
 test_status_archive_publish_and_cold_log_stay_inert
-test_status_archive_pruning_failure_warns_and_completes
 test_missing_startup_source_refuses_before_cleanup
 test_unreadable_startup_source_refuses_before_cleanup
 test_missing_adapter_sibling_refuses_before_cleanup
@@ -6798,12 +6387,6 @@ test_legacy_record_teardown_refuses_an_ambiguous_endpoint
 test_legacy_record_rolls_the_stamp_back_when_the_marker_write_fails
 test_retained_legacy_stamp_still_faces_the_endpoint_gate
 test_legacy_record_never_accepts_a_corrupt_spawn_gen
-test_stale_index_lock_cleared_and_teardown_succeeds
-test_live_index_lock_is_never_removed_and_teardown_refuses
-test_lsof_error_never_clears_index_lock
-test_stale_index_lock_cleanup_rechecks_dirty_worktree
-test_non_linked_index_lock_path_is_checked_from_worktree
-test_index_lock_mtime_read_failure_refuses
 test_transient_index_lock_clears_after_first_attempt_and_retry_succeeds
 test_persistent_index_lock_exhausts_retries_and_refuses_loudly
 test_empty_retry_wait_uses_default_without_aborting

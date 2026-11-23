@@ -90,7 +90,7 @@ seed_home() {  # <home> <id>
   printf 'charter\n' > "$home/data/charter.md"
   if [ -d "$ROOT/.pi/extensions" ]; then
     mkdir -p "$home/.pi"
-    cp -a "$ROOT/.pi/extensions" "$home/.pi/extensions"
+    cp -R "$ROOT/.pi/extensions" "$home/.pi/extensions"
   fi
   fm_git_init_commit "$home"
 }

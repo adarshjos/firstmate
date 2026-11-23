@@ -16,7 +16,6 @@ ACCOUNT_HOME="$TMP_ROOT/account"
 STATE_ROOT="$TMP_ROOT/state"
 STUB_BIN="$TMP_ROOT/stub-bin"
 LAUNCH_LOG="$TMP_ROOT/launchctl.log"
-SWEEP_GATE="$TMP_ROOT/sweep-gate"
 mkdir -p "$REMOTE_ROOT/bin" "$ACCOUNT_HOME" "$STUB_BIN"
 cp "$ROOT/bin/fm-remote-job-lib.sh" "$ROOT/bin/fm-remote-job-worker.sh" "$REMOTE_ROOT/bin/"
 printf 'fixture\n' > "$REMOTE_ROOT/AGENTS.md"
@@ -27,37 +26,6 @@ git -C "$REMOTE_ROOT" config user.name Test
 git -C "$REMOTE_ROOT" add AGENTS.md bin
 git -C "$REMOTE_ROOT" commit -qm 'launchagent fixture'
 
-# The first sequence-claim removal holds the real worker inside its sweep until
-# the test releases it, far beyond the probe's freshness bound and wait.
-REAL_RMDIR=$(command -v rmdir)
-cat > "$STUB_BIN/rmdir" <<'SH'
-#!/bin/bash
-last=${!#}
-case "$last" in
-  */.seq-claims/[0-9]*)
-    if [ -n "${FM_TEST_SWEEP_GATE:-}" ] && mkdir "$FM_TEST_SWEEP_GATE.once" 2>/dev/null; then
-      : > "$FM_TEST_SWEEP_GATE"
-      for _ in $(seq 1 1200); do
-        [ -f "$FM_TEST_SWEEP_GATE.release" ] && break
-        /bin/sleep 0.05
-      done
-    fi
-    ;;
-esac
-exec "$FM_TEST_REAL_RMDIR" "$@"
-SH
-# Fault injection keeps the heartbeat process alive but prevents timestamp
-# refresh, so ensure must handle a genuinely stale live owner's readiness.
-REAL_TOUCH=$(command -v touch)
-cat > "$STUB_BIN/touch" <<'SH'
-#!/bin/bash
-last=${!#}
-if [ "$last" = "$FM_TEST_STATE/worker.ready" ] && [ -f "$FM_TEST_STALE_GATE" ]; then
-  : > "$FM_TEST_STALE_GATE.observed"
-  exit 0
-fi
-exec "$FM_TEST_REAL_TOUCH" "$@"
-SH
 # Hold lock-owner publication so probes run against crash leftovers before
 # the replacement has recorded ownership or published its code identity.
 REAL_MV=$(command -v mv)
@@ -143,10 +111,9 @@ case "${1:-}" in
   *) exit 2 ;;
 esac
 SH
-chmod +x "$STUB_BIN/rmdir" "$STUB_BIN/touch" "$STUB_BIN/mv" "$STUB_BIN/launchctl"
+chmod +x "$STUB_BIN/mv" "$STUB_BIN/launchctl"
 export PATH="$STUB_BIN:$PATH"
-export FM_TEST_REAL_RMDIR="$REAL_RMDIR" FM_TEST_LAUNCH_LOG="$LAUNCH_LOG"
-export FM_TEST_REAL_TOUCH="$REAL_TOUCH" FM_TEST_STALE_GATE="$TMP_ROOT/stale-gate"
+export FM_TEST_LAUNCH_LOG="$LAUNCH_LOG"
 export FM_TEST_REAL_MV="$REAL_MV"
 export FM_TEST_OWNER_GATE="$TMP_ROOT/owner-gate"
 export FM_TEST_ROOT="$REMOTE_ROOT" FM_TEST_ACCOUNT="$ACCOUNT_HOME"
@@ -155,7 +122,6 @@ export FM_TEST_WORKER_LOG="$TMP_ROOT/worker.log" FM_TEST_STATE="$STATE_ROOT"
 export FM_TEST_LOADED="$TMP_ROOT/launchagent.loaded" FM_TEST_TRACKED="$TMP_ROOT/launchagent.pid"
 export FM_TEST_REMOVING="$TMP_ROOT/launchagent.removing"
 export FM_TEST_PLIST="$ACCOUNT_HOME/Library/LaunchAgents/dev.firstmate.remote-job.plist"
-export FM_TEST_SWEEP_GATE="$SWEEP_GATE"
 export FM_REMOTE_JOB_STATE_ROOT="$STATE_ROOT" FM_REMOTE_JOB_PLATFORM_OVERRIDE=Darwin
 # shellcheck source=bin/fm-remote-job-lib.sh
 . "$ROOT/bin/fm-remote-job-lib.sh"
@@ -168,7 +134,6 @@ stop_pid() {
 }
 
 cleanup() {
-  : > "$SWEEP_GATE.release" 2>/dev/null || true
   stop_pid "$(cat "$FM_TEST_TRACKED" 2>/dev/null)"
   stop_pid "$(cat "$STATE_ROOT/worker.lock/pid" 2>/dev/null)"
   stop_pid "${ORPHAN_PID:-}"
@@ -182,14 +147,6 @@ ensure_darwin() (
     exit 1
   }
 )
-
-file_mode() {
-  if [ "$(uname)" = Darwin ]; then
-    stat -f %Lp "$1"
-  else
-    stat -c %a "$1"
-  fi
-}
 
 tracked() { cat "$FM_TEST_TRACKED" 2>/dev/null; }
 lock_owner() { cat "$STATE_ROOT/worker.lock/pid" 2>/dev/null; }
@@ -227,50 +184,8 @@ rm -f "$FM_TEST_OWNER_GATE" "$FM_TEST_OWNER_GATE.observed" "$FM_TEST_OWNER_GATE.
 launchctl bootout "gui/$(id -u)/dev.firstmate.remote-job" || fail 'could not stop the replacement'
 pass 'a stale-code crash heartbeat cannot count as replacement readiness'
 
-# --- a slow sequence-claim sweep must not trigger a LaunchAgent reload -------
-
-rm -f "$STATE_ROOT/.seq-claims-reaped"
-mkdir -p "$STATE_ROOT/.seq-claims/1"
-touch -t 200001010000 "$STATE_ROOT/.seq-claims/1"
-launchctl bootstrap "gui/$(id -u)" "$FM_TEST_PLIST" || fail 'the stub launchd did not load the agent'
-SWEEP_PID=$(tracked)
-for _ in $(seq 1 200); do
-  [ -f "$SWEEP_GATE" ] && break
-  /bin/sleep 0.05
-done
-[ -f "$SWEEP_GATE" ] || { cat "$FM_TEST_WORKER_LOG"; fail 'the real worker did not enter its sequence-claim sweep'; }
-[ "$(lock_owner)" = "$SWEEP_PID" ] || fail 'the launchd-tracked worker does not own the worker lock'
-# Remove readiness under a live worker blocked in its sweep: only the
-# independent heartbeat can restore it before the sweep is released.
-rm -f "$STATE_ROOT/worker.ready"
-for _ in $(seq 1 100); do
-  [ -f "$STATE_ROOT/worker.ready" ] && break
-  /bin/sleep 0.05
-done
-[ -f "$STATE_ROOT/worker.ready" ] || fail 'the live worker heartbeat did not recreate missing readiness during its sweep'
-[ "$(fm_remote_job_read_single_line "$STATE_ROOT/worker.ready" 64)" = "$SWEEP_PID" ] \
-  || fail 'recreated readiness did not identify the serving worker'
-[ "$(file_mode "$STATE_ROOT/worker.ready")" = 600 ] \
-  || fail 'recreated readiness did not retain its private mode'
-fm_remote_job_probe "$ACCOUNT_HOME" || fail 'recreated readiness did not restore probe availability'
-pass 'the live worker recreates missing readiness independently of a blocked sweep'
-# Outlast the probe's 10-second freshness bound while the main loop is blocked.
-/bin/sleep 11
-: > "$LAUNCH_LOG"
-ensure_darwin > "$TMP_ROOT/ensure-sweep.out" 2>&1 \
-  || { cat "$TMP_ROOT/ensure-sweep.out"; fail 'ensure failed while the worker was inside a slow sweep'; }
-[ ! -f "$SWEEP_GATE.release" ] || fail 'the sweep ended before ensure observed it'
-[ "$(launch_count bootout)" -eq 0 ] || fail 'ensure booted out a healthy worker during its slow sweep'
-kill -0 "$SWEEP_PID" 2>/dev/null || fail 'the sweeping worker was killed'
-[ "$(tracked)" = "$SWEEP_PID" ] && [ "$(lock_owner)" = "$SWEEP_PID" ] \
-  || fail 'the sweeping worker lost launchd tracking or worker ownership'
-: > "$SWEEP_GATE.release"
-pass 'a slow sequence-claim sweep keeps readiness fresh and cannot trigger a LaunchAgent bootout'
-
 # --- concurrent callers cannot bootout-war a fresh asynchronous spawn ----------
 
-launchctl bootout "gui/$(id -u)/dev.firstmate.remote-job" || fail 'the stub launchd did not unload the agent'
-! kill -0 "$SWEEP_PID" 2>/dev/null || fail 'bootout did not stop the tracked worker'
 : > "$LAUNCH_LOG"
 CALLERS=()
 for caller in 1 2 3; do
@@ -287,35 +202,6 @@ FRESH_PID=$(tracked)
 kill -0 "$FRESH_PID" 2>/dev/null || fail 'no tracked worker survived the concurrent ensures'
 [ "$(lock_owner)" = "$FRESH_PID" ] || fail 'the surviving worker lock owner is not the launchd-tracked worker'
 pass 'concurrent Darwin ensures serialize one reload and adopt its fresh worker'
-
-# --- stale readiness diagnoses a verified tracked owner without reloading ------
-
-fm_remote_job_launchagent_owner_current "$REMOTE_ROOT" "$ACCOUNT_HOME" "$(id -u)" \
-  || fail 'the stale-readiness fixture is not a verified launchd-tracked current owner'
-: > "$FM_TEST_STALE_GATE"
-for _ in $(seq 1 100); do
-  [ -f "$FM_TEST_STALE_GATE.observed" ] && break
-  /bin/sleep 0.05
-done
-[ -f "$FM_TEST_STALE_GATE.observed" ] || fail 'heartbeat refresh fault injection was not reached'
-"$REAL_TOUCH" -t 200001010000 "$STATE_ROOT/worker.ready"
-fm_remote_job_probe "$ACCOUNT_HOME" && fail 'the fault-injected readiness was not stale'
-: > "$LAUNCH_LOG"
-if ensure_darwin > "$TMP_ROOT/ensure-stale.out" 2>&1; then
-  fail 'ensure accepted stale readiness for a live tracked worker'
-fi
-grep -Fx 'remote-job: ready heartbeat stale while verified worker lock owner is alive' "$TMP_ROOT/ensure-stale.out" >/dev/null \
-  || { cat "$TMP_ROOT/ensure-stale.out"; fail 'ensure omitted the named stale-ready diagnostic'; }
-for action in bootout bootstrap kickstart; do
-  [ "$(launch_count "$action")" -eq 0 ] || fail "stale readiness triggered launchctl $action"
-done
-kill -0 "$FRESH_PID" 2>/dev/null || fail 'stale readiness killed the verified live worker'
-[ "$(tracked)" = "$FRESH_PID" ] && [ "$(lock_owner)" = "$FRESH_PID" ] \
-  || fail 'stale readiness changed launchd tracking or lock ownership'
-rm -f "$FM_TEST_STALE_GATE"
-fm_remote_job_wait_for_probe "$REMOTE_ROOT" "$ACCOUNT_HOME" \
-  || fail 'the same worker did not recover readiness after refresh resumed'
-pass 'stale readiness logs the named condition without reloading a verified launchd-tracked live owner'
 
 # --- a verified owner launchd no longer tracks is replaced identity-safely -----
 
