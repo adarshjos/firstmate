@@ -426,6 +426,7 @@ EXPECTED_LABEL="fm-$ID"
 pane_readable() {  # <target>
   case "$TASK_BACKEND" in
     tmux) fm_backend_target_exists tmux "$1" ;;
+    hc) fm_backend_target_exists hc "$1" "$EXPECTED_LABEL" ;;
     *) fm_backend_capture "$TASK_BACKEND" "$1" 1 "$EXPECTED_LABEL" >/dev/null 2>&1 ;;
   esac
 }
@@ -445,7 +446,23 @@ pane_readable() {  # <target>
 # reports its own session status and there is no shell in front of the agent
 # to misread.
 crew_busy_verdict() {  # <target>
-  local tail40
+  local tail40 native verdict
+  # An hc terminal that reports native status answers busy, blocked and error
+  # without the screen read; only idle, done and no status still need it.
+  if [ "$TASK_BACKEND" = hc ]; then
+    native=$(fm_backend_busy_state hc "$1" 2>/dev/null || true)
+    case "$native" in
+      busy)
+        verdict=$(fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" '')
+        case "$verdict" in busy*) printf '%s' "$verdict" ;; *) printf 'busy hc-native' ;; esac
+        return 0
+        ;;
+      blocked|error)
+        fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" ''
+        return 0
+        ;;
+    esac
+  fi
   tail40=$(fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
   fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$tail40"
 }
@@ -1580,19 +1597,19 @@ if ! pane_readable "$BACKEND_TARGET"; then
   # report unverified, and tern's classifier is not promoted to recovery grade)
   # keep their historical capture-failure-means-gone reading.
   case "$TASK_BACKEND" in
-    tmux|herdr|rex|t3code) AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET") ;;
+    tmux|herdr|rex|t3code|hc) AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET") ;;
     *) AGENT_STATE=none ;;
   esac
   case "$TASK_BACKEND:$AGENT_STATE" in
-    tmux:alive|herdr:alive|rex:alive|t3code:alive)
+    tmux:alive|herdr:alive|rex:alive|t3code:alive|hc:alive)
       ;;
-    tmux:missing|herdr:missing|rex:missing|t3code:missing)
+    tmux:missing|herdr:missing|rex:missing|t3code:missing|hc:missing)
       emit unknown none "backend target gone: $BACKEND_TARGET"
       ;;
-    tmux:dead|herdr:dead|rex:dead|t3code:dead)
+    tmux:dead|herdr:dead|rex:dead|t3code:dead|hc:dead)
       emit unknown none "backend target gone: $BACKEND_TARGET (agent gone, pane shell remains)"
       ;;
-    tmux:*|herdr:*|rex:*|t3code:*)
+    tmux:*|herdr:*|rex:*|t3code:*|hc:*)
       emit unknown none "backend unreachable ($TASK_BACKEND endpoint state: $AGENT_STATE)"
       ;;
     *)
@@ -1618,7 +1635,8 @@ if [ "$KIND" != secondmate ]; then
         hc-native-blocked|hc-native-error)
           fm_backend_source hc 2>/dev/null || true
           HC_DETAIL=$(fm_backend_hc_status_detail "$BACKEND_TARGET" 2>/dev/null || true)
-          emit blocked pane "worker waiting on input (${BUSY_VERDICT#* })${HC_DETAIL:+${SEP}$HC_DETAIL}"
+          HC_KIND=$(fm_backend_hc_status_kind "$BACKEND_TARGET" 2>/dev/null || true)
+          emit blocked pane "worker waiting on ${HC_KIND:-input} (${BUSY_VERDICT#* })${HC_DETAIL:+${SEP}$HC_DETAIL}"
           ;;
       esac
       emit unknown pane "harness state unavailable ($BUSY_VERDICT)"

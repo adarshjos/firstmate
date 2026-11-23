@@ -587,6 +587,36 @@ test_busy_classifier_and_crew_state_see_a_blocked_worker() {
   pass "hc: the busy classifier and fm-crew-state surface blocked and error workers"
 }
 
+test_native_status_drives_liveness_and_busy_without_scraping() {
+  local tag out id=hcnat
+  setup_case native
+  tag=$(hometag_of)
+  # A shell in the foreground would read dead by the process scrape.
+  write_terminal "$D" t1 live "fm-$id" "$tag" zsh /bin/zsh
+  set_status t1 working
+  write_terminal "$D" t2 live "fm-$id" "$tag" zsh /bin/zsh
+  set_status t2 working
+  jq '.reported = false' "$D/t2.json" > "$D/t2.tmp" && mv "$D/t2.tmp" "$D/t2.json"
+  write_terminal "$D" t3 live "fm-$id" "$tag" claude claude
+  set_status t3 blocked question "which branch?"
+  # shellcheck disable=SC2016 # the inner shell expands it
+  out=$(hc_shell 'for a in t1 t2; do printf "%s=%s " $a "$(fm_backend_agent_state hc fmtest:$a)"; done; printf "t2busy=%s kind=%s" "$(fm_backend_busy_state hc fmtest:t2)" "$(fm_backend_hc_status_kind fmtest:t3)"')
+  assert_equals "$out" "t1=alive t2=dead t2busy=unknown kind=question"     "a reporting terminal is alive over a shell foreground; reported:false counts as no status"
+  mkdir -p "$HOMEDIR/state" "$HOMEDIR/data"
+  printf 'window=fmtest:t1\nendpoint_task_id=%s\nworktree=%s\nproject=%s\nharness=claude\nkind=scout\nbackend=hc\nhc_session=fmtest\nhc_terminal=t1\n' \
+    "$id" "$D" "$D" > "$HOMEDIR/state/$id.meta"
+  : > "$D/log"
+  out=$(FAKE_HC_DIR=$D PATH="$FB:$PATH" FM_HC_BIN="$FB/hc" FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR \
+    FM_STATE_OVERRIDE="$HOMEDIR/state" "$FM_TEST_ROOT/bin/fm-crew-state.sh" "$id" 2>&1)
+  assert_contains "$out" "state: working" "a working native status reads as working with no lifecycle record"
+  assert_not_contains "$(cat "$D/log")" $'\x1fread' "a native answer needs no screen read"
+  sed -i.bak 's/t1/t3/g' "$HOMEDIR/state/$id.meta" && rm -f "$HOMEDIR/state/$id.meta.bak"
+  out=$(FAKE_HC_DIR=$D PATH="$FB:$PATH" FM_HC_BIN="$FB/hc" FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR \
+    FM_STATE_OVERRIDE="$HOMEDIR/state" "$FM_TEST_ROOT/bin/fm-crew-state.sh" "$id" 2>&1)
+  assert_contains "$out" "waiting on question" "crew-state names the kind of dialog the worker waits on"
+  pass "hc: native status drives liveness, busy state and the blocked kind without scraping"
+}
+
 test_container_ensure_gates_the_schema() {
   local out
   setup_case schema
@@ -829,6 +859,7 @@ fm_test_run \
   test_interrupt_returns_the_hc_outcome \
   test_control_interrupt_uses_hc_interrupt_for_a_status_reporter \
   test_busy_classifier_and_crew_state_see_a_blocked_worker \
+  test_native_status_drives_liveness_and_busy_without_scraping \
   test_container_ensure_gates_the_schema \
   test_create_task_refuses_an_empty_home_tag \
   test_hc_has_push_and_gates_events_on_hello_features \

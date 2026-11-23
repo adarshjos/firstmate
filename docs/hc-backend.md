@@ -111,7 +111,7 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Named key | `hc keys`; on a blocked terminal only Escape and Ctrl+C pass, see Limits |
 | Interrupt | `hc interrupt`; see Limits |
 | Current path | `hc get`, the foreground process's `cwd` |
-| Busy state | `hc get`, native `status.state`: `working` is `busy`, `idle` and `done` are `idle`, `blocked` and `error` keep their own words, anything else is `unknown` |
+| Busy state | `hc get`, native `status.state`: `working` is `busy`, `idle` and `done` are `idle`, `blocked` and `error` keep their own words, anything else is `unknown`; a record with `reported: false` counts as no status |
 | Event wait | `hc events --json --label firstmate.home=<tag>`, one reader per watcher cycle; see Push events below |
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
@@ -142,7 +142,8 @@ A `finished`, `lost` or `removed` event ends the wait early so the poll cycle re
 - A terminal that reports `blocked` is waiting on a permission, question, or auth dialog.
   `hc send` refuses it with exit 9, and the adapter refuses `send_key` the same way for every key except Escape and Ctrl+C, which decline the dialog.
   Enter, `y`, and the arrow keys would answer it, and Firstmate never answers a dialog on a worker's behalf.
-- `bin/fm-busy-lib.sh` classifies a task whose terminal reports `blocked` or `error` as `unknown hc-native-blocked` or `unknown hc-native-error`, ahead of any lifecycle record, and `bin/fm-crew-state.sh` reports it as `blocked` with the dialog's kind and message.
+- `bin/fm-busy-lib.sh` classifies a task whose terminal reports `blocked` or `error` as `unknown hc-native-blocked` or `unknown hc-native-error`, ahead of any lifecycle record, and `bin/fm-crew-state.sh` reports it as `blocked` naming the dialog's kind (permission, question or auth) and message.
+- A live terminal that reports native status is `alive` with no process-table read, and `bin/fm-crew-state.sh` skips the screen read for a terminal that reports `working`, `blocked` or `error`.
 - `bin/fm-control.sh interrupt` calls `hc interrupt` when the worker reports status and its harness interrupts with one bare Escape.
   It reports `cancel=confirmed` for the outcome `stopped` and `cancel=unconfirmed hc-outcome=<outcome>` for any other.
   A worker that reports no status keeps the key path, because `hc interrupt` would press Ctrl+C there and could end the program.

@@ -439,12 +439,13 @@ fm_backend_hc_normalize_key() {  # <key>
 }
 
 # fm_backend_hc_native_status: the terminal's reported status word
-# (working|idle|done|blocked|error), empty when it reports none. Fails when the
-# terminal cannot be read.
+# (working|idle|done|blocked|error), empty when it reports none. A record that
+# says `reported: false` (a status the core carried over rather than heard from
+# the program) counts as none. Fails when the terminal cannot be read.
 fm_backend_hc_native_status() {  # <target>
   local json
   json=$(fm_backend_hc_get "$1") || return 1
-  printf '%s' "$json" | jq -r '.status.state // empty' 2>/dev/null
+  printf '%s' "$json" | jq -r 'if .reported == false then empty else .status.state // empty end' 2>/dev/null
 }
 
 # fm_backend_hc_status_detail: the blocked or error reason as one printable
@@ -455,6 +456,17 @@ fm_backend_hc_status_detail() {  # <target>
   json=$(fm_backend_hc_get "$1") || return 1
   printf '%s' "$json" | jq -r '(.status // {}) | [.kind // "", .msg // ""] | join(": ") | sub("^: "; "")' 2>/dev/null \
     | LC_ALL=C tr -c '[:print:]' ' ' | cut -c1-120 | sed 's/ *$//'
+}
+
+# fm_backend_hc_status_kind: why a blocked terminal waits: permission, question
+# or auth. Empty when the program gave no kind or reports no status.
+fm_backend_hc_status_kind() {  # <target>
+  local json kind
+  json=$(fm_backend_hc_get "$1") || return 1
+  kind=$(printf '%s' "$json" | jq -r '.status.kind // empty' 2>/dev/null)
+  case "$kind" in
+    permission|question|auth) printf '%s' "$kind" ;;
+  esac
 }
 
 # fm_backend_hc_send_key: `hc keys` is not refused by the core for a blocked
@@ -578,7 +590,7 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
 fm_backend_hc_busy_state() {  # <target>
   local json
   json=$(fm_backend_hc_get "$1") || { printf 'unknown'; return 0; }
-  case "$(printf '%s' "$json" | jq -r '.status.state // empty' 2>/dev/null)" in
+  case "$(printf '%s' "$json" | jq -r 'if .reported == false then empty else .status.state // empty end' 2>/dev/null)" in
     working) printf 'busy' ;;
     idle|done) printf 'idle' ;;
     blocked) printf 'blocked' ;;
@@ -614,7 +626,8 @@ fm_backend_hc_kill() {  # <target> [unused] [expected-label]
 # bin/fm-backend.sh's fm_backend_agent_state). A structured not_found or a
 # finished terminal is `missing`: an hc terminal whose program ended can never
 # host the agent again, exactly like a closed tmux window. A live terminal is
-# classified from hc's foreground process through the shared classifier.
+# classified from its native status when the program reports one, otherwise
+# from hc's foreground process through the shared classifier.
 fm_backend_hc_agent_state() {  # <target>
   local json rc fields state name argv0 args pid class
   fm_backend_hc_parse_target "${1:-}" || { printf 'unreadable'; return 0; }
@@ -622,6 +635,13 @@ fm_backend_hc_agent_state() {  # <target>
   rc=$?
   if [ "$rc" -eq 3 ]; then printf 'missing'; return 0; fi
   [ "$rc" -eq 0 ] || { printf 'unreadable'; return 0; }
+  # A live terminal whose program reports native status is hosting an agent:
+  # the core clears the status when the root shell returns to the foreground,
+  # so no process-table read is needed. No status falls through to the scrape.
+  if printf '%s' "$json" | jq -e '.state == "live" and .reported != false and ((.status.state // "") != "")' >/dev/null 2>&1; then
+    printf 'alive'
+    return 0
+  fi
   fields=$(printf '%s' "$json" | jq -r '[.state // "", .foreground.name // "", .foreground.argv[0] // "",
     ((.foreground.argv // []) | join(" ")), (.foreground.pid // "" | tostring)] | @tsv' 2>/dev/null) || {
     printf 'unreadable'
