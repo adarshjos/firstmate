@@ -11,6 +11,9 @@ set -u
 
 TMP_ROOT=$(fm_test_tmproot fm-backend-hc-tests)
 
+# `events` prints <dir>/events.out, then ends when <dir>/events.end exists
+# (exits 1 at once when <dir>/events.fail exists) and otherwise holds the
+# stream open, as the real core does. FAKE_HC_FEATURES lists hello.features.
 # The stub answers `get` from <dir>/<address>.json (exit from <address>.exit,
 # 3 = not_found when no file exists), `ls` from <dir>/ls.json, `run` with
 # <dir>/run.json, `schema` with the methods and error kinds the adapter needs
@@ -37,7 +40,18 @@ case "$cmd" in
   server) printf '{"live":0}\n' ;;
   connect)
     IFS= read -r _req || true
-    printf '{"jsonrpc":"2.0","id":1,"result":{"generation":%s}}\n' "${FAKE_HC_GENERATION:-1}"
+    feats=""
+    if [ -n "${FAKE_HC_FEATURES:-}" ]; then
+      feats=$(printf '%s' "$FAKE_HC_FEATURES" | sed 's/[^,][^,]*/"&"/g')
+      feats=",\"features\":[$feats]"
+    fi
+    printf '{"jsonrpc":"2.0","id":1,"result":{"generation":%s%s}}\n' "${FAKE_HC_GENERATION:-1}" "$feats"
+    ;;
+  events)
+    [ -e "$D/events.fail" ] && exit 1
+    cat "$D/events.out" 2>/dev/null
+    [ -e "$D/events.end" ] && exit 0
+    exec sleep 30
     ;;
   ls) cat "$D/ls.json" 2>/dev/null || printf '{"terminals":[]}\n' ;;
   run) cat "$D/run.json" ;;
@@ -605,6 +619,191 @@ test_create_task_refuses_an_empty_home_tag() {
   pass "hc: create_task refuses an empty home tag"
 }
 
+# --- native event push -------------------------------------------------------
+
+# ev_snapshot <rows-json>: the first line `hc events` prints.
+ev_snapshot() {
+  jq -nc --argjson rows "$1" '{channel: null, seq: 0, terminals: $rows}'
+}
+
+# ev_status <address> <state> [kind] [app]: one status event line.
+ev_status() {
+  jq -nc --arg t "$1" --arg s "$2" --arg k "${3:-}" --arg a "${4:-fake}" '
+    {jsonrpc: "2.0", method: "event", params: {seq: 1, terminal: $t, type: "status",
+      data: {records: {}, reported: true,
+        status: ({app: $a, state: $s} + (if $k == "" then {} else {kind: $k} end))}}}'
+}
+
+# ev_type <address> <type>: a finished, lost or removed event line.
+ev_type() {
+  jq -nc --arg t "$1" --arg y "$2" '{jsonrpc: "2.0", method: "event", params: {seq: 2, terminal: $t, type: $y, data: {}}}'
+}
+
+# wait_in <timeout> <window...>: one fm_backend_wait_transition in the stub's
+# home; prints the record, then "rc=<n>".
+# shellcheck disable=SC2016 # the script runs in the child shell
+wait_in() {
+  local t=$1
+  shift
+  mkdir -p "$D/state"
+  EV_T=$t EV_WINDOWS="$*" EV_STATE="$D/state" FAKE_HC_FEATURES=${FAKE_HC_FEATURES-events} hc_shell '
+    rec=$(fm_backend_wait_transition hc fmtest "$EV_T" "$EV_STATE" $EV_WINDOWS); rc=$?
+    printf "%s\nrc=%s\n" "$rec" "$rc"'
+}
+
+# shellcheck disable=SC2016 # the script runs in the child shell
+test_hc_has_push_and_gates_events_on_hello_features() {
+  local out
+  setup_case evcap
+  out=$(hc_shell 'fm_backend_has_push hc && echo push-yes')
+  assert_contains "$out" push-yes "hc must advertise a push path"
+  out=$(FAKE_HC_FEATURES=framed,events,status hc_shell 'fm_backend_events_capable hc fmtest && echo capable')
+  assert_contains "$out" capable "events in hello.features must make hc capable"
+  out=$(FAKE_HC_FEATURES=framed,status hc_shell 'fm_backend_events_capable hc fmtest && echo capable || echo incapable')
+  assert_contains "$out" incapable "a core without events in hello.features must stay on polling"
+  out=$(hc_shell 'fm_backend_events_capable hc fmtest && echo capable || echo incapable')
+  assert_contains "$out" incapable "a hello without a features list must stay on polling"
+  out=$(FAKE_HC_FEATURES=events FAKE_HC_GENERATION=2 hc_shell 'fm_backend_events_capable hc fmtest && echo capable || echo incapable')
+  assert_contains "$out" incapable "another protocol generation must stay on polling"
+  out=$(FAKE_HC_FEATURES=events FAKE_HC_VERSION=0.1.14 hc_shell 'fm_backend_events_capable hc fmtest && echo capable')
+  assert_contains "$out" capable "the gate is the advertised feature, not the version number"
+  out=$(FAKE_HC_FEATURES=events FM_BACKEND_HC_EVENTS=off hc_shell 'fm_backend_events_capable hc fmtest && echo capable || echo incapable')
+  assert_contains "$out" incapable "FM_BACKEND_HC_EVENTS=off must keep the home on polling"
+  out=$(EV_STATE="$D/state" FAKE_HC_FEATURES=framed hc_shell 'fm_backend_wait_transition hc fmtest 2 "$EV_STATE" fmtest:t1; echo "rc=$?"')
+  assert_contains "$out" "rc=2" "an incapable core must hand the cycle back to the poll loop"
+  pass "hc: the push path is gated on events in hello.features and falls back to polling"
+}
+
+# shellcheck disable=SC2016 # the script runs in the child shell
+test_wait_transition_returns_a_fresh_blocked_edge_once() {
+  local out
+  setup_case evblock
+  { ev_snapshot '[]'; ev_status t1 blocked permission claude-code; } > "$D/events.out"
+  out=$(wait_in 5 fmtest:t1)
+  assert_contains "$out" $'t1\t\t\tblocked\tclaude-code\tpermission' "a blocked status event must become a normalized record"
+  assert_contains "$out" "rc=0" "a fresh blocked edge returns 0"
+  assert_contains "$(cat "$D/log")" "events"$'\x1f'"--json"$'\x1f'"--label"$'\x1f'"firstmate.home=$(hometag_of)" \
+    "the reader must be scoped to this home's label"
+  EV_STATE="$D/state" hc_shell 'fm_backend_commit_transition hc "$EV_STATE" fmtest "$(fm_transition_record t1 "" "" blocked claude-code permission)"'
+  out=$(wait_in 2 fmtest:t1)
+  assert_contains "$out" "rc=1" "a committed blocked edge must not wake again"
+  { ev_snapshot '[]'; ev_status t1 working; ev_status t1 blocked question; } > "$D/events.out"
+  out=$(wait_in 5 fmtest:t1)
+  assert_contains "$out" "rc=0" "a working edge must clear the marker so the next blocked edge wakes"
+  assert_contains "$out" "question" "the blocked kind rides in the record detail"
+  pass "hc: a blocked status event wakes once per edge and a working edge re-arms it"
+}
+
+test_wait_transition_reconciles_the_level_after_subscribing() {
+  local out
+  setup_case evlevel
+  { ev_snapshot '[{"address":"t1","state":"live","status":{"app":"fake","state":"blocked","kind":"auth"}}]'; } > "$D/events.out"
+  out=$(wait_in 5 fmtest:t1)
+  assert_contains "$out" "rc=0" "a terminal already blocked in the snapshot must wake at once"
+  assert_not_contains "$(cat "$D/log")" $'ls\x1f' "a snapshot that lists the window needs no ls call"
+  rm -f "$D"/state/.hc-escalated-*
+  # An empty first snapshot falls back to one `hc ls --label` read.
+  ev_snapshot '[]' > "$D/events.out"
+  printf '{"terminals":[{"address":"t1","state":"live","status":"blocked","agent":"claude-code","turn":1}]}\n' > "$D/ls.json"
+  : > "$D/log"
+  out=$(wait_in 5 fmtest:t1)
+  assert_contains "$out" "rc=0" "an empty snapshot must reconcile through hc ls"
+  assert_contains "$(cat "$D/log")" "ls"$'\x1f'"--json"$'\x1f'"--label"$'\x1f'"firstmate.home=" "the fallback read is one label-scoped ls"
+  # A `missed` notice is followed by a fresh snapshot that reconciles the same way.
+  rm -f "$D"/state/.hc-escalated-* "$D/ls.json"
+  { ev_snapshot '[]'; printf '{"jsonrpc":"2.0","method":"missed","params":{}}\n'
+    ev_snapshot '[{"address":"t1","state":"live","status":{"app":"fake","state":"blocked"}}]'; } > "$D/events.out"
+  out=$(wait_in 5 fmtest:t1)
+  assert_contains "$out" "rc=0" "the snapshot after missed must be reconciled"
+  pass "hc: the snapshot, an ls fallback and the post-missed snapshot reconcile the level"
+}
+
+test_wait_transition_ignores_other_terminals_and_firstmates_own_records() {
+  local out
+  setup_case evscope
+  { ev_snapshot '[]'; ev_status t9 blocked permission claude-code
+    ev_status t1 blocked permission firstmate-claude; ev_status t1 blocked permission firstmate
+    ev_status t1 idle; ev_status t1 error; } > "$D/events.out"
+  out=$(wait_in 2 fmtest:t1)
+  assert_contains "$out" "rc=1" "an unwatched terminal, firstmate's own records, idle and error must not wake"
+  pass "hc: events for other terminals, firstmate's own records, idle and error never wake"
+}
+
+test_wait_transition_ends_on_a_finished_terminal_and_a_timeout() {
+  local out t0
+  setup_case evend
+  { ev_snapshot '[]'; ev_type t1 finished; } > "$D/events.out"
+  t0=$SECONDS
+  out=$(wait_in 20 fmtest:t1)
+  assert_contains "$out" "rc=1" "a finished watched terminal ends the wait without a wake"
+  [ $((SECONDS - t0)) -lt 15 ] || fail "a finished terminal must end the wait early, not after the budget"
+  ev_snapshot '[]' > "$D/events.out"
+  t0=$SECONDS
+  out=$(wait_in 2 fmtest:t1)
+  assert_contains "$out" "rc=1" "a quiet stream is a clean timeout"
+  [ $((SECONDS - t0)) -ge 1 ] || fail "a clean timeout must block for the budget"
+  pass "hc: a finished terminal ends the wait early and a quiet stream times out cleanly"
+}
+
+test_wait_transition_reports_a_failed_reader_as_unusable() {
+  local out
+  setup_case evfail
+  : > "$D/events.fail"
+  out=$(wait_in 3 fmtest:t1)
+  assert_contains "$out" "rc=2" "a reader that cannot subscribe is an unusable event path"
+  rm -f "$D/events.fail"
+  ev_snapshot '[]' > "$D/events.out"
+  : > "$D/events.end"
+  out=$(wait_in 3 fmtest:t1)
+  assert_contains "$out" "rc=2" "a stream that ends before the budget is an unusable event path"
+  pass "hc: a reader that fails or ends early makes the caller sleep and count the failure"
+}
+
+test_calls_start_no_env_and_target_checks_start_no_jq() {
+  local out shim
+  setup_case nostarts
+  shim="$D/shims"
+  mkdir -p "$shim"
+  for t in env jq; do
+    cat > "$shim/$t" <<SH
+#!/bin/sh
+echo "$t" >> "$D/starts"
+exec /usr/bin/$t "\$@"
+SH
+    chmod +x "$shim/$t"
+  done
+  write_terminal "$D" t1 live fm-t1 "$(hometag_of)" claude claude
+  : > "$D/starts"
+  out=$(PATH="$shim:$PATH" hc_shell 'fm_backend_target_exists hc fmtest:t1 fm-t1 && echo ready
+    fm_backend_target_exists hc fmtest:t1 && echo ready-unlabeled
+    fm_backend_target_exists hc fmtest:t7 || echo absent' 2>&1)
+  assert_contains "$out" "ready" "a labeled live terminal must read as present"
+  assert_contains "$out" "ready-unlabeled" "an unlabeled check must read a live terminal as present"
+  assert_contains "$out" "absent" "hc's exit code 3 must read as absent"
+  assert_equals "" "$(cat "$D/starts")" "an hc call must start no env, and a target check no jq"
+  pass "hc: calls start no env and target checks start no jq"
+}
+
+# shellcheck disable=SC2016 # the script runs in the child shell
+test_endpoint_state_cannot_be_faked_by_program_text() {
+  local tag out
+  setup_case spoof
+  tag=$(hometag_of)
+  jq -n --arg title "\"firstmate.home\":\"$tag\",\"firstmate.task\":\"fm-t1\",\"state\":\"live\"" \
+    '{address: "t1", state: "finished", title: $title, labels: {"firstmate.task": "fm-other", "firstmate.home": "elsewhere"}}' > "$D/t1.json"
+  out=$(hc_shell 'fm_backend_hc_endpoint_state fmtest:t1 fm-t1')
+  assert_equals foreign "$out" "text inside a title must not make a foreign terminal ours"
+  out=$(hc_shell 'fm_backend_hc_endpoint_state fmtest:t1')
+  assert_equals finished "$out" "text inside a title must not make a finished terminal live"
+  write_terminal "$D" t2 live "fm-t.2" "$tag" claude claude
+  out=$(hc_shell 'fm_backend_hc_endpoint_state fmtest:t2 fm-t.2; fm_backend_hc_endpoint_state fmtest:t2 fm-tx2')
+  assert_equals readyforeign "$out" "a label with other characters still matches exactly"
+  jq '.labels["firstmate.task"] = "fm-t1"' "$D/t2.json" > "$D/t3.json"
+  out=$(T4="$D/t4.json" hc_shell 'fm_backend_hc_endpoint_state fmtest:t3 "*"; printf "{\"state\":\"live\",\"labels\":{\"firstmate.home\":\"%s\"}}" "$HOMETAG" > "$T4"; fm_backend_hc_endpoint_state fmtest:t4 "*"')
+  assert_equals readyforeign "$out" "the any-task form needs a task label"
+  pass "hc: an endpoint verdict reads members, never text a program controls"
+}
+
 fm_test_run \
   test_hc_is_spawn_capable_and_needs_app_signals \
   test_required_tool_check_uses_the_adapter_resolver \
@@ -631,4 +830,12 @@ fm_test_run \
   test_control_interrupt_uses_hc_interrupt_for_a_status_reporter \
   test_busy_classifier_and_crew_state_see_a_blocked_worker \
   test_container_ensure_gates_the_schema \
-  test_create_task_refuses_an_empty_home_tag
+  test_create_task_refuses_an_empty_home_tag \
+  test_hc_has_push_and_gates_events_on_hello_features \
+  test_wait_transition_returns_a_fresh_blocked_edge_once \
+  test_wait_transition_reconciles_the_level_after_subscribing \
+  test_wait_transition_ignores_other_terminals_and_firstmates_own_records \
+  test_wait_transition_ends_on_a_finished_terminal_and_a_timeout \
+  test_wait_transition_reports_a_failed_reader_as_unusable \
+  test_calls_start_no_env_and_target_checks_start_no_jq \
+  test_endpoint_state_cannot_be_faked_by_program_text

@@ -34,14 +34,22 @@
 # fm-<hometag>) and herdr.tab=<scoped label>, so a home's tasks group in one
 # space with one tab each. Naming the space needs the app window and is not done.
 #
-# Measured limits on hc 0.1.13 and 0.1.14 (docs/hc-backend.md "Limits"):
+# Measured limits on hc 0.1.13 and 0.1.14, re-checked on 0.1.22
+# (docs/hc-backend.md "Limits"):
 #   - `hc send` always presses Enter after pasting. There is no paste without
 #     submit, so hc cannot type without submitting. `hc send --wait` reports
 #     the turn the send started natively, which is what send_text_submit reads.
 #   - hc reports one foreground process per terminal (`foreground` in
 #     `hc get`), not a process group; when that process is a launcher,
 #     agent_state also reads the rest of its process group from local `ps`.
-#   - hc has no event push this adapter consumes; supervision polls like tmux.
+#   - hc has an event stream (`hc events --json`, `events` in hello.features,
+#     measured on 0.1.22). The watcher consumes it through
+#     fm_backend_hc_wait_transition ("native event push" below); polling stays
+#     the permanent fallback when `events` is absent or the reader fails.
+#   - Under Firstmate's own launch a Claude Code worker reports native status
+#     (`status.app` claude-code, `reported` true, advancing `turn`), measured
+#     on 0.1.22. A shell pane and a harness that does not report keep
+#     `status` null, which proves nothing about the agent.
 #
 # Binary gate: FM_HC_BIN wins, else `herdr-core`, else `hc` (the release
 # asset's name and its CLI alias). `<bin> --version` must report `hc x.y.z`
@@ -54,6 +62,8 @@
 . "$FM_BACKEND_LIB_DIR/fm-backend-hometag-lib.sh"
 # shellcheck source=bin/fm-composer-lib.sh
 . "$FM_BACKEND_LIB_DIR/fm-composer-lib.sh"
+# shellcheck source=bin/fm-transition-lib.sh
+. "$FM_BACKEND_LIB_DIR/fm-transition-lib.sh"
 # shellcheck source=bin/fm-agent-process-lib.sh
 . "$FM_BACKEND_LIB_DIR/fm-agent-process-lib.sh"
 
@@ -137,24 +147,29 @@ EOF
   return 0
 }
 
-# fm_backend_hc_env_run: run the resolved binary with exactly <session>'s env
-# pins. Ambient HC_TERMINAL_* routing markers are always stripped. An
-# inherited HC_SOCKET is stripped because hc lets it win over HC_SESSION;
-# FM_HC_SOCKET is the deliberate pin used by tests and the lab instead.
-fm_backend_hc_env_run() {  # <session> <args...>
+# fm_backend_hc_exec_env: exec the resolved binary with exactly <session>'s env
+# pins. Call it only as the last command of a subshell, never in the caller's
+# shell, because it unsets and exports. Ambient HC_TERMINAL_* routing markers
+# are always stripped. An inherited HC_SOCKET is stripped because hc lets it
+# win over HC_SESSION; FM_HC_SOCKET is the deliberate pin used by tests and the
+# lab instead. The subshell replaces `env -u`, so a call starts no `env`.
+fm_backend_hc_exec_env() {  # <session> <args...>
   local session=$1 bin
   shift
   bin=$(fm_backend_hc_bin) || {
     echo "error: backend=hc selected but no 'herdr-core' or 'hc' binary was found on PATH (install Herdr Core per docs/hc-backend.md or set FM_HC_BIN)" >&2
     return 1
   }
+  unset HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE HC_SOCKET
+  export HC_SESSION="$session"
   if [ -n "${FM_HC_SOCKET:-}" ]; then
-    env -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
-      HC_SESSION="$session" HC_SOCKET="$FM_HC_SOCKET" "$bin" "$@"
-  else
-    env -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE -u HC_SOCKET \
-      HC_SESSION="$session" "$bin" "$@"
+    export HC_SOCKET="$FM_HC_SOCKET"
   fi
+  exec "$bin" "$@"
+}
+
+fm_backend_hc_env_run() {  # <session> <args...>
+  ( fm_backend_hc_exec_env "$@" )
 }
 
 # fm_backend_hc_cli: run hc against exactly <session>.
@@ -212,35 +227,69 @@ fm_backend_hc_get() {  # <target>
   fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" get --json "$FM_BACKEND_HC_ADDRESS" 2>/dev/null
 }
 
+# fm_backend_hc_json_has: whether <json> holds the object member <key> with the
+# string value <value>. A value inside any JSON string has its quotes escaped,
+# so a program-controlled title, argv or message can never fake a member; the
+# pattern allows the spacing a pretty-printer adds. <key> and <value> must be
+# plain atoms, which the caller checks.
+fm_backend_hc_json_has() {  # <json> <key> <value>
+  local re="\"$2\"[[:space:]]*:[[:space:]]*\"$3\""
+  [[ $1 =~ $re ]]
+}
+
 # fm_backend_hc_endpoint_state: classify <target> against a fresh `hc get`.
 # Prints exactly one of: ready, finished, absent, foreign, unreadable. A
 # terminal is `foreign` when [expected-label] is given and its labels do not
 # carry this home's labels for it; `*` accepts any task label of this home.
+# The verdict reads hc's exit code (3 is not_found) and matches the few
+# members it needs in the text, so a check starts no `jq` unless a label
+# holds characters that cannot be matched as a plain atom.
 fm_backend_hc_endpoint_state() {  # <target> [expected-label]
-  local target=$1 expected=${2:-} json rc fields state task home
+  local target=$1 expected=${2:-} json rc fields state task home tag
   fm_backend_hc_parse_target "$target" || { printf 'unreadable'; return 0; }
   json=$(fm_backend_hc_get "$target")
   rc=$?
   if [ "$rc" -eq 3 ]; then printf 'absent'; return 0; fi
   [ "$rc" -eq 0 ] || { printf 'unreadable'; return 0; }
-  fields=$(printf '%s' "$json" | jq -r '[.state // "", .labels["firstmate.task"] // "", .labels["firstmate.home"] // ""] | @tsv' 2>/dev/null) || {
-    printf 'unreadable'
-    return 0
-  }
-  IFS=$'\t' read -r state task home <<EOF
+  tag=$(fm_backend_hometag)
+  case "$expected$tag" in
+    *[!A-Za-z0-9_*-]*)
+      fields=$(printf '%s' "$json" | jq -r '[.state // "", .labels["firstmate.task"] // "", .labels["firstmate.home"] // ""] | @tsv' 2>/dev/null) || {
+        printf 'unreadable'
+        return 0
+      }
+      IFS=$'\t' read -r state task home <<FIELDS
 $fields
-EOF
-  if [ -n "$expected" ] && { [ "$home" != "$(fm_backend_hometag)" ] \
-    || { [ "$expected" = '*' ] && [ -z "$task" ]; } \
-    || { [ "$expected" != '*' ] && [ "$task" != "$expected" ]; }; }; then
-    printf 'foreign'
-    return 0
-  fi
-  case "$state" in
-    live) printf 'ready' ;;
-    finished) printf 'finished' ;;
-    *) printf 'unreadable' ;;
+FIELDS
+      if [ -n "$expected" ] && { [ "$home" != "$tag" ] \
+        || { [ "$expected" = '*' ] && [ -z "$task" ]; } \
+        || { [ "$expected" != '*' ] && [ "$task" != "$expected" ]; }; }; then
+        printf 'foreign'
+        return 0
+      fi
+      case "$state" in
+        live) printf 'ready' ;;
+        finished) printf 'finished' ;;
+        *) printf 'unreadable' ;;
+      esac
+      return 0
+      ;;
   esac
+  if [ -n "$expected" ]; then
+    fm_backend_hc_json_has "$json" firstmate.home "$tag" || { printf 'foreign'; return 0; }
+    if [ "$expected" = '*' ]; then
+      [[ $json =~ \"firstmate\.task\"[[:space:]]*:[[:space:]]*\"[^\"]+\" ]] || { printf 'foreign'; return 0; }
+    else
+      fm_backend_hc_json_has "$json" firstmate.task "$expected" || { printf 'foreign'; return 0; }
+    fi
+  fi
+  if fm_backend_hc_json_has "$json" state live; then
+    printf 'ready'
+  elif fm_backend_hc_json_has "$json" state finished; then
+    printf 'finished'
+  else
+    printf 'unreadable'
+  fi
 }
 
 # Also leaves FM_BACKEND_HC_SESSION/ADDRESS set in the caller's shell, which
@@ -623,4 +672,255 @@ fm_backend_hc_group_has_agent() {  # <pid>
 $table
 EOF
   return 1
+}
+
+# --- native event push: `hc events` subscriber -------------------------------
+#
+# The push half of supervision for hc homes (the same watcher splice herdr, rex
+# and t3code use: bin/fm-backend.sh "native event push"). Instead of a blind
+# `sleep POLL`, fm_backend_hc_wait_transition blocks on one `hc events --json
+# --label firstmate.home=<tag>` reader and returns the instant a watched
+# terminal reports `blocked`. hc's snapshot line, `status` and `finished`
+# events are normalized through fm_transition_record, so the shared policy and
+# per-terminal dedupe (bin/fm-transition-lib.sh) decide what wakes. Polling
+# stays the permanent fallback: an hc without `events` in hello.features, a
+# reader that cannot subscribe or ends early, and the watcher's own failure
+# counter (EVENT_CAP_FAIL_MAX) all hand the cycle back to the poll loop.
+
+FM_BACKEND_HC_ESCALATED_PREFIX=".hc-escalated-"
+
+# fm_backend_hc_hello_raw: the raw `hello` reply for <session> over `hc connect`.
+fm_backend_hc_hello_raw() {  # <session>
+  local session=$1
+  printf '{"jsonrpc":"2.0","method":"hello","params":{"generation":%s},"id":1}\n' \
+      "$FM_BACKEND_HC_GENERATION" \
+    | fm_backend_hc_env_run "$session" connect --session "$session" 2>/dev/null
+}
+
+# fm_backend_hc_events_capable: 0 when <session>'s core speaks generation 1 and
+# lists `events` in hello.features. The gate is the advertised feature, never
+# the version number: the release that added the stream is not in hc's
+# changelog. FM_BACKEND_HC_EVENTS=off keeps a home on polling. The watcher
+# memoizes the verdict per session.
+fm_backend_hc_events_capable() {  # <session>
+  local session=$1 out
+  [ "${FM_BACKEND_HC_EVENTS:-on}" != off ] || return 1
+  command -v jq >/dev/null 2>&1 || return 1
+  fm_backend_hc_atom_valid "$session" || return 1
+  out=$(fm_backend_hc_hello_raw "$session") || return 1
+  printf '%s' "$out" | jq -e --argjson gen "$FM_BACKEND_HC_GENERATION" \
+    '.result | (.generation == $gen) and ((.features // []) | index("events") != null)' \
+    >/dev/null 2>&1
+}
+
+# fm_backend_hc_normalize_event: THE single normalize point. Snapshot rows and
+# stream events both flow through here into the shared transition record. A
+# state outside idle|working|done|blocked (hc's `error`) stays as reported and
+# reads as `fallback` in the policy, so it never wakes by itself.
+fm_backend_hc_normalize_event() {  # <address> <to_status> <app> <kind>
+  fm_transition_record "$1" "" "" "$2" "$3" "$4"
+}
+
+fm_backend_hc_commit_transition() {  # <state_dir> <session> <record>
+  fm_transition_commit "$1" "$FM_BACKEND_HC_ESCALATED_PREFIX" "$2" "$3"
+}
+
+fm_backend_hc_clear_transition() {  # <state_dir> <window>
+  fm_transition_clear "$1" "$FM_BACKEND_HC_ESCALATED_PREFIX" "$2"
+}
+
+# fm_backend_hc_edge: route one terminal state through the shared policy and
+# per-terminal dedupe (bin/fm-transition-lib.sh), the way fm_transition_apply
+# does, but build the record only for a fresh actionable edge. A record costs
+# six `tr` starts, so a quiet cycle must not build one per terminal. Returns 0
+# with the record in FM_BACKEND_HC_HIT on a fresh actionable edge, 3 when the
+# terminal is gone, and 1 for everything else.
+fm_backend_hc_edge() {  # <state_dir> <session> <address> <to_status> <app> <kind>
+  local state=$1 session=$2 addr=$3 to=$4 app=$5 kind=$6 marker
+  case "$(fm_transition_policy "$to")" in
+    actionable)
+      marker=$(fm_transition_marker "$state" "$FM_BACKEND_HC_ESCALATED_PREFIX" "$session:$addr")
+      [ ! -e "$marker" ] || return 1
+      FM_BACKEND_HC_HIT=$(fm_backend_hc_normalize_event "$addr" "$to" "$app" "$kind")
+      return 0
+      ;;
+    absorb)
+      # Clearing needs a marker path; with no marker for any terminal, skip it.
+      set -- "$state/$FM_BACKEND_HC_ESCALATED_PREFIX"*
+      [ ! -e "$1" ] || fm_transition_clear "$state" "$FM_BACKEND_HC_ESCALATED_PREFIX" "$session:$addr"
+      ;;
+    rescan) return 3 ;;
+  esac
+  return 1
+}
+
+# fm_backend_hc_reconcile: route every watched terminal found in <json> (an
+# events snapshot or an `hc ls --json` reply) through the policy. Sets
+# FM_BACKEND_HC_SEEN to the watched addresses the reply listed and
+# FM_BACKEND_HC_HIT to the record of a fresh actionable one; returns 0 on a hit.
+# The caller's shell runs this, not a command substitution, so both survive.
+# A finished terminal is skipped here: a level read must never end the wait
+# every cycle; only a live `finished` event does.
+fm_backend_hc_reconcile() {  # <json> <state_dir> <session> <addresses-with-spaces>
+  local json=$1 state=$2 session=$3 addrs=$4 rows addr to kind app fin apply_rc
+  FM_BACKEND_HC_SEEN=' '
+  FM_BACKEND_HC_HIT=
+  rows=$(printf '%s' "$json" | jq -r '.terminals[]? | [.address // "-",
+    ((.status | if type == "object" then (.state // "-") else (. // "-") end)),
+    ((.status | if type == "object" then (.kind // "-") else "-" end)),
+    ((.status | if type == "object" then (.app // "-") else "-" end)),
+    (.state // "-")] | @tsv' 2>/dev/null) || return 1
+  while IFS=$'\t' read -r addr to kind app fin; do
+    case "$addrs" in *" $addr "*) ;; *) continue ;; esac
+    FM_BACKEND_HC_SEEN="$FM_BACKEND_HC_SEEN$addr "
+    [ "$fin" != finished ] || continue
+    [ "$to" != - ] || continue
+    [ "$kind" != - ] || kind=
+    [ "$app" != - ] || app=
+    case "$app" in firstmate | firstmate-*) continue ;; esac
+    apply_rc=0
+    fm_backend_hc_edge "$state" "$session" "$addr" "$to" "$app" "$kind" || apply_rc=$?
+    [ "$apply_rc" -ne 0 ] || return 0
+  done <<ROWS
+$rows
+ROWS
+  return 1
+}
+
+# fm_backend_hc_wait_transition: the bounded event wait. Blocks up to
+# <timeout_secs> for one of <window...> ("<session>:<address>") to reach a fresh
+# `blocked` edge, then prints the normalized record and returns 0. Returns 1
+# when the full budget passed with no actionable edge, or a watched terminal
+# finished or vanished (the caller's poll cycle reconciles it at once); returns
+# 2 when the event path is unusable (not capable, no snapshot, reader missing
+# or ended early) so the caller sleeps the budget itself.
+#
+# One reader per call. Its first line is the snapshot, which is the level
+# reconcile; a watched terminal missing from it (a first snapshot can be empty)
+# gets one `hc ls --json --label` reconcile instead. `missed` is followed by a
+# fresh snapshot, which reconciles the same way. Firstmate's own 7501 records
+# (app firstmate or firstmate-<harness>) are never the worker's state.
+fm_backend_hc_wait_transition() {  # <session> <timeout_secs> <state_dir> <window...>
+  local session=$1 timeout=$2 state=$3
+  shift 3
+  local w addrs=' ' windows=() tag fifo_dir fifo reader_pid line left lrc
+  local rc=1 ended=timeout fields addr type to kind app apply_rc json began deadline
+  case "$timeout" in ''|*[!0-9]*|0) return 2 ;; esac
+  for w in "$@"; do
+    fm_backend_hc_parse_target "$w" || continue
+    [ "$FM_BACKEND_HC_SESSION" = "$session" ] || continue
+    windows+=("$w")
+    addrs="$addrs$FM_BACKEND_HC_ADDRESS "
+  done
+  [ "${#windows[@]}" -gt 0 ] || return 2
+  if [ "${FM_BACKEND_EVENTS_CAPABILITY_CONFIRMED:-0}" != 1 ]; then
+    fm_backend_hc_events_capable "$session" || return 2
+  fi
+  tag=$(fm_backend_hometag)
+
+  fifo_dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-hc-eventwait.XXXXXX") || return 2
+  fifo="$fifo_dir/events"
+  if ! mkfifo "$fifo" 2>/dev/null; then
+    rm -rf "$fifo_dir" 2>/dev/null || true
+    return 2
+  fi
+  # The subshell execs hc, so $! is hc's own pid and the kill below reaches it.
+  ( fm_backend_hc_exec_env "$session" events --json --label "firstmate.home=$tag" ) \
+    > "$fifo" 2>/dev/null < /dev/null &
+  reader_pid=$!
+  if ! exec 9< "$fifo"; then
+    kill "$reader_pid" 2>/dev/null || true
+    wait "$reader_pid" 2>/dev/null || true
+    rm -rf "$fifo_dir" 2>/dev/null || true
+    return 2
+  fi
+  if ! IFS= read -r -t 20 -u 9 line; then
+    rc=2
+  else
+    case "$line" in
+      *'"terminals"'*) ;;
+      *) rc=2 ;;
+    esac
+  fi
+
+  if [ "$rc" -eq 1 ]; then
+    if fm_backend_hc_reconcile "$line" "$state" "$session" "$addrs"; then
+      printf '%s' "$FM_BACKEND_HC_HIT"
+      rc=0
+    else
+      for w in "${windows[@]}"; do
+        case "$FM_BACKEND_HC_SEEN" in *" ${w#*:} "*) continue ;; esac
+        json=$(fm_backend_hc_cli "$session" ls --json --label "firstmate.home=$tag" 2>/dev/null) || break
+        if fm_backend_hc_reconcile "$json" "$state" "$session" "$addrs"; then
+          printf '%s' "$FM_BACKEND_HC_HIT"
+          rc=0
+        fi
+        break
+      done
+    fi
+  fi
+
+  # The budget counts from a live subscription, so a slow start never eats it.
+  deadline=$((SECONDS + timeout))
+  while [ "$rc" -eq 1 ]; do
+    left=$((deadline - SECONDS))
+    [ "$left" -gt 0 ] || { ended=timeout; break; }
+    began=$SECONDS
+    IFS= read -r -t "$left" -u 9 line
+    lrc=$?
+    if [ "$lrc" -ne 0 ]; then
+      # bash 3.2 reports a read timeout as status 1, the same as end of file, so
+      # a full-length read with the reader still alive is the timeout.
+      if kill -0 "$reader_pid" 2>/dev/null && [ $((SECONDS - began)) -ge $((left - 1)) ]; then
+        continue
+      fi
+      ended=eof
+      break
+    fi
+    case "$line" in
+      *'"method":"heartbeat"'* | *'"method":"missed"'*) continue ;;
+      *'"method"'*) ;;
+      *'"terminals"'*)
+        if fm_backend_hc_reconcile "$line" "$state" "$session" "$addrs"; then
+          printf '%s' "$FM_BACKEND_HC_HIT"
+          rc=0
+        fi
+        continue
+        ;;
+    esac
+    case "$line" in
+      *'"type":"status"'* | *'"type":"finished"'* | *'"type":"lost"'* | *'"type":"removed"'*) ;;
+      *) continue ;;
+    esac
+    fields=$(printf '%s' "$line" | jq -r '.params | [.terminal // "-", .type // "-",
+      (.data.status.state // "-"), (.data.status.kind // "-"), (.data.status.app // "-")] | @tsv' 2>/dev/null) || continue
+    IFS=$'\t' read -r addr type to kind app <<FIELDS
+$fields
+FIELDS
+    case "$addrs" in *" $addr "*) ;; *) continue ;; esac
+    [ "$kind" != - ] || kind=
+    [ "$app" != - ] || app=
+    case "$app" in firstmate | firstmate-*) continue ;; esac
+    case "$type" in
+      status) [ "$to" != - ] || continue ;;
+      *) to=gone ;;
+    esac
+    apply_rc=0
+    fm_backend_hc_edge "$state" "$session" "$addr" "$to" "$app" "$kind" || apply_rc=$?
+    case "$apply_rc" in
+      0) printf '%s' "$FM_BACKEND_HC_HIT"; rc=0 ;;
+      3) rc=3 ;;
+    esac
+  done
+  kill "$reader_pid" 2>/dev/null || true
+  wait "$reader_pid" 2>/dev/null || true
+  exec 9<&-
+  rm -rf "$fifo_dir" 2>/dev/null || true
+  case "$rc" in
+    0) return 0 ;;
+    2) return 2 ;;
+    3) return 1 ;;
+  esac
+  [ "$ended" = timeout ] && return 1
+  return 2
 }

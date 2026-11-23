@@ -112,8 +112,25 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Interrupt | `hc interrupt`; see Limits |
 | Current path | `hc get`, the foreground process's `cwd` |
 | Busy state | `hc get`, native `status.state`: `working` is `busy`, `idle` and `done` are `idle`, `blocked` and `error` keep their own words, anything else is `unknown` |
+| Event wait | `hc events --json --label firstmate.home=<tag>`, one reader per watcher cycle; see Push events below |
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
+
+## Push events
+
+hc 0.1.22 lists `events` in `hello.features` and streams fact changes with `hc events --json`.
+The adapter gates the push path on that feature, never on the version number, because the release that added the stream is not in hc's changelog.
+Without the feature, or when the reader fails, the watcher sleeps its poll interval exactly as it does for tmux.
+`FM_BACKEND_HC_EVENTS=off` keeps a home on polling.
+
+Each watcher cycle runs one reader scoped to this home with `--label firstmate.home=<tag>`.
+The first line is a snapshot of the home's terminals, which is the level read.
+A watched terminal missing from it gets one `hc ls --json --label` read, because a snapshot can be empty.
+`missed` is followed by a fresh snapshot, which is read the same way.
+A `status` event whose state is `blocked` wakes the supervisor once per edge, and a `working` status clears that edge.
+A `finished`, `lost` or `removed` event ends the wait early so the poll cycle reconciles the task.
+`idle`, `done` and `error` never wake by themselves, and neither do records from Firstmate's own status bridge (`app` `firstmate` or `firstmate-<harness>`).
+`bin/fm-transition-lib.sh` owns the record shape, policy and dedupe shared with the other push backends.
 
 ## Limits
 
@@ -136,10 +153,12 @@ An input, capture, or close that carries the task label refuses a terminal whose
   A spawn that fails after the terminal exists leaves that terminal for a manual kill.
 - `bin/fm-control.sh relaunch` works on hc for a crewmate or scout whose terminal holds an idle shell, such as after a Herdr core restart: the terminal is adopted and the recorded worktree is reused untouched.
   Its refusals are listed in [`agent-control.md`](agent-control.md).
-- A worker inherits `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` from its terminal, and the `config/launch-env-allowlist` floor keeps them; whether a real harness then reports native status under Firstmate's launch is not verified.
+- A worker inherits `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` from its terminal, and the `config/launch-env-allowlist` floor keeps them.
+  Under that launch a Claude Code worker reports native status on hc 0.1.22: `status.app` is `claude-code`, `reported` is true, and `turn` advances.
+  A shell pane, and a harness that does not report, keep `status` null, which does not prove the agent is gone.
 - Naming a Herdr.app space needs the app window and is not done.
   The `herdr.space`/`herdr.tab` label contract above is the app's documented bridge (its window projects labeled terminals as spaces/tabs and keeps unlabeled ones hidden), verified against a real window: [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) records the live exercise.
-- hc has no event stream this adapter consumes; supervision polls like tmux.
+- The watcher polls every cycle as the permanent backstop, and the event wait only shortens how long a blocked worker waits to be noticed.
 
 ## Tests
 

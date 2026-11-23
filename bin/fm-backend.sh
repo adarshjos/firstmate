@@ -1057,7 +1057,7 @@ fm_backend_source() {  # <name>
       set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-timeout-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-cursor-lib.sh
       ;;
     hc)
-      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-cursor-lib.sh
+      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-transition-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-cursor-lib.sh
       ;;
     *)
       return 1
@@ -1581,7 +1581,8 @@ fm_backend_agent_alive() {  # <backend> <target>
 # (docs/rex-backend.md "Push events") implement the surface, and T3 Code
 # implements it over t3_thread_wait and its pending-request count
 # (bin/backends/t3code.sh "native event wait"), since its `/mcp` credential is
-# refused on T3's WebSocket stream.
+# refused on T3's WebSocket stream. hc reads one `hc events` stream
+# (docs/hc-backend.md "Push events").
 # A backend with no native push
 # reports has-push false and returns 2 from the dispatchers below, so the
 # watcher falls back to its poll loop - the permanent fail-closed backstop.
@@ -1589,7 +1590,7 @@ fm_backend_agent_alive() {  # <backend> <target>
 # fm_backend_has_push: 0 if <backend> exposes a native transition push stream.
 fm_backend_has_push() {  # <backend>
   case "$1" in
-    herdr|rex|t3code) return 0 ;;
+    herdr|rex|t3code|hc) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -1607,6 +1608,7 @@ fm_backend_events_capable() {  # <backend> <session>
     herdr) fm_backend_herdr_events_capable "$@" ;;
     rex) fm_backend_rex_events_capable "$@" ;;
     t3code) fm_backend_t3code_events_capable "$@" ;;
+    hc) fm_backend_hc_events_capable "$@" ;;
     *) return 1 ;;
   esac
 }
@@ -1626,6 +1628,7 @@ fm_backend_wait_transition() {  # <backend> <session> <timeout_secs> <state_dir>
     herdr) fm_backend_herdr_wait_transition "$@" ;;
     rex) fm_backend_rex_wait_transition "$@" ;;
     t3code) fm_backend_t3code_wait_transition "$@" ;;
+    hc) fm_backend_hc_wait_transition "$@" ;;
     *) return 2 ;;
   esac
 }
@@ -1639,6 +1642,7 @@ fm_backend_commit_transition() {  # <backend> <state_dir> <session> <record>
     herdr) fm_backend_herdr_commit_transition "$@" ;;
     rex) fm_backend_rex_commit_transition "$@" ;;
     t3code) fm_backend_t3code_commit_transition "$@" ;;
+    hc) fm_backend_hc_commit_transition "$@" ;;
     *) return 1 ;;
   esac
 }
@@ -1652,6 +1656,7 @@ fm_backend_clear_transition() {  # <backend> <state_dir> <window>
     herdr) fm_backend_herdr_clear_transition "$@" ;;
     rex) fm_backend_rex_clear_transition "$@" ;;
     t3code) fm_backend_t3code_clear_transition "$@" ;;
+    hc) fm_backend_hc_clear_transition "$@" ;;
     *) return 0 ;;
   esac
 }
