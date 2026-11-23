@@ -167,7 +167,7 @@ fm_backend_hc_machine_ready() {  # <session> <machine>
   json=$(fm_backend_hc_cli "$session" machine ls --json 2>/dev/null) \
     || { echo "error: could not read the machine list of hc session '$session'" >&2; return 1; }
   row=$(printf '%s' "$json" | jq -r --arg m "$machine" '[.machines[]? | select(.name == $m)] | first // empty
-    | [.state // "", .version // "", (.keeps_running_after_logout | tostring)] | join("|")' 2>/dev/null) \
+    | [.state // "", .version // "", ((.keeps_running_after_logout // false) | tostring)] | join("|")' 2>/dev/null) \
     || { echo "error: could not read the machine list of hc session '$session'" >&2; return 1; }
   [ -n "$row" ] || { echo "error: hc machine '$machine' is not added to session '$session'" >&2; return 1; }
   IFS='|' read -r state version linger <<EOF
@@ -823,7 +823,7 @@ fm_backend_hc_machine_group_has_agent() {  # <session> <machine> <pid>
   case "$pid" in ''|*[!0123456789]*) return 2 ;; esac
   fm_backend_hc_atom_valid "$machine" || return 2
   table=$(fm_backend_hc_cli "$session" exec --on "$machine" --timeout 20 -- \
-    ps -A -o pid=,pgid=,comm=,args= 2>/dev/null) || return 2
+    ps -e -o pid=,pgid=,comm=,args= 2>/dev/null) || return 2
   pgid=$(printf '%s\n' "$table" | awk -v p="$pid" '$1 == p { print $2; exit }')
   [ -n "$pgid" ] || return 2
   while read -r member mpgid comm args; do
