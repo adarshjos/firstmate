@@ -85,7 +85,7 @@ printf '{"terminals":[{"id":"t3"},{"id":"t9"}]}\n' > "$FAKE_VM_LIST"
 refuse 'MACHINE TRIPWIRE FAILED' bash "$LAB" machine-check "$S" vm
 printf '{"terminals":[]}\n' > "$FAKE_VM_LIST"
 refuse 'MACHINE TRIPWIRE FAILED' bash "$LAB" machine-check "$S" vm
-FAKE_LS_FAIL=1 refuse 'refusing unverified check' env FAKE_LS_FAIL=1 bash "$LAB" machine-check "$S" vm
+refuse 'refusing unverified check' env FAKE_LS_FAIL=1 bash "$LAB" machine-check "$S" vm
 
 # Teardown refuses while the VM list is changed, keeping the lab for inspection.
 refuse 'MACHINE TRIPWIRE FAILED' bash "$LAB" teardown "$S"
