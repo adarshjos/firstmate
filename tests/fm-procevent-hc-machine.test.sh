@@ -167,6 +167,10 @@ test_hostile_results_are_refused() {
   adapter ingest "$ID" "$D/r.json" 1 > /dev/null 2>&1 || rc=$?
   [ "$rc" -ne 0 ] || fail "a payload that fails its digest must be refused"
   [ ! -s "$STATE/$ID.status" ] || fail "a refused payload must write nothing"
+  wait_json continuity-broken - 0 "$(sha_of any)" snap-a '.delta.reason = "bad\nblocked [key=forged]: x"' > "$D/r4.json"
+  adapter ingest "$ID" "$D/r4.json" 5 > /dev/null 2>&1 || true
+  [ "$(status_count 'hc-machine-continuity')" = 1 ] || fail "the break must be escalated once"
+  if grep -q '^blocked \[key=forged\]' "$STATE/$ID.status"; then fail "a hostile reason must not forge a status line"; fi
   wait_json delta $'working: a\001b\n' 0 "$(sha_of h)" snap-a > "$D/r2.json"
   adapter ingest "$ID" "$D/r2.json" 2 > /dev/null || fail "a control byte must be normalized, not fatal"
   grep -q 'working: a?b' "$STATE/$ID.status" || fail "control bytes must become ?"
@@ -242,6 +246,15 @@ test_report_pull_after_done() {
   pass "the report is pulled once a done line has arrived"
 }
 
+test_failed_ingest_releases_its_lock() {
+  reset_case
+  wait_json delta $'working: x\n' 0 "$(sha_of h)" snap-a '.delta.payload_sha256 = ("0" * 64)' > "$D/r.json"
+  if adapter ingest "$ID" "$D/r.json" 1 > /dev/null 2>&1; then fail "a bad digest must be refused"; fi
+  wait_json delta $'working: y\n' 0 "$(sha_of h)" snap-a > "$D/r2.json"
+  adapter ingest "$ID" "$D/r2.json" 2 > /dev/null 2>&1 || fail "a refused ingest must not leave the lock held"
+  pass "a refused ingest releases the per-task lock"
+}
+
 test_unsafe_records_are_refused() {
   reset_case
   printf 'backend=hc\nhc_session=fmtest\n' > "$STATE/$ID.meta"
@@ -261,4 +274,5 @@ fm_test_run \
   test_unreachable_notifies_once_after_ten_minutes \
   test_token_refresh_every_forty_minutes \
   test_report_pull_after_done \
+  test_failed_ingest_releases_its_lock \
   test_unsafe_records_are_refused

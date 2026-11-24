@@ -275,7 +275,7 @@ validate_wait() { # <raw-file> <task-id>
             {from_offset: .delta.from_offset, to_offset: .delta.to_offset,
              to_prefix_sha256: .delta.to_prefix_sha256, payload_sha256: .delta.payload_sha256,
              payload_bytes: .delta.payload_bytes,
-             reason: (.delta.reason | gsub("[\\u0000-\\u001f\\u007f]"; " ")),
+             reason: (.delta.reason | explode | map(if . < 32 or . == 127 then 32 else . end) | implode),
              payload_b64: .delta.payload_b64} end)}
     else error("not a valid wait result") end' "$1" 2>/dev/null
 }
@@ -529,12 +529,16 @@ apply_snapshot() { # <id> <result>
 }
 
 cmd_ingest() { # <id> <result> <seq>
-  local id=${1:-} result=${2:-} seq=${3:-} class rc=0
+  local id=${1:-} result=${2:-} seq=${3:-} class rc=0 original checked
   validate_id "$id"
   [ -f "$result" ] && [ ! -L "$result" ] || die "result file is unavailable or unsafe: $result"
   class=$(classify_result "$result")
   [ "$class" != malformed ] || die "result is malformed"
-  [ "$(result_value "$result" '.id')" = "$id" ] || die "result identifies the wrong task"
+  # The captured file is data too: apply only what the strict validator re-emits.
+  original=$result
+  checked=$(new_temp file) || die "cannot stage the validated result"
+  validate_wait "$result" "$id" > "$checked" || die "result fails validation for $id"
+  result=$checked
   read_record "$id"
   read_cursor "$id"
   case "$class" in
@@ -544,7 +548,7 @@ cmd_ingest() { # <id> <result> <seq>
   if [ "$rc" -eq 0 ]; then
     apply_snapshot "$id" "$result" || die "cannot apply the machine snapshot"
   fi
-  [ -z "$seq" ] || write_receipt "$id" "$seq" "$result" || die "cannot commit the ingestion receipt"
+  [ -z "$seq" ] || write_receipt "$id" "$seq" "$original" || die "cannot commit the ingestion receipt"
   write_cursor "$id" || die "cannot commit the cursor"
   if [ "$rc" -eq 3 ]; then
     printf 'continuity-broken: %s\n' "$id"
@@ -564,13 +568,22 @@ cmd_arm_locked() {
   printf 'armed: %s offset=%s\n' "$sid" "$CURSOR_OFFSET"
 }
 
+HELD_LOCK=''
+release_held_lock() {
+  [ -z "$HELD_LOCK" ] || fm_lock_release "$HELD_LOCK"
+  HELD_LOCK=''
+}
+
+# die exits while the lock is held, so the EXIT trap releases it too.
 with_lock() { # <id> <function> [args...]
-  local id=$1 lock rc=0
+  local id=$1 rc=0
   shift
-  lock=$(ingest_lock_path "$id")
-  fm_lock_acquire_wait "$lock" || die "cannot lock the machine mirror for $id"
+  HELD_LOCK=$(ingest_lock_path "$id")
+  fm_lock_acquire_wait "$HELD_LOCK" || { HELD_LOCK=''; die "cannot lock the machine mirror for $id"; }
+  trap 'release_held_lock; cleanup_temp_paths' EXIT
   "$@" || rc=$?
-  fm_lock_release "$lock"
+  release_held_lock
+  trap cleanup_temp_paths EXIT
   return "$rc"
 }
 
