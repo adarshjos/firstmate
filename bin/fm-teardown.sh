@@ -1457,7 +1457,7 @@ remove_pr_poll_artifacts() {
 machine_task_teardown() {
   local row machine host_home host_wt session hsession cfg_home kind out keys
   local host_rc=0 lost=0 marker gen busy_gen window pr mode rel
-  local -a args done_args=()
+  local -a done_args=()
   [ -n "$(fm_meta_get "$META" hc_machine)" ] || return 3
   # shellcheck source=bin/fm-hc-machine-lib.sh
   . "$SCRIPT_DIR/fm-hc-machine-lib.sh" || { echo "REFUSED: cannot load hc machine support" >&2; return 1; }
@@ -1512,10 +1512,11 @@ EOF_ROW
           "$SCRIPT_DIR/fm-procevent-hc-machine.sh" pull-report "$ID" >/dev/null 2>&1 || true
       fi
     fi
-    args=("$host_home/bin/fm-teardown.sh" "$ID")
-    [ "$FORCE" != --force ] || args+=(--force)
-    if out=$(fm_hcm_exec "$session" "$machine" 600 --cwd "$host_home" --env "FM_HOME=$host_home" \
-        --env "HC_SESSION=$hsession" -- "${args[@]}" 2>&1); then host_rc=0; else host_rc=$?; fi
+    if out=$(fm_hcm_host_teardown "$session" "$machine" "$host_home" "$hsession" "$ID" ${FORCE:+"$FORCE"} 2>&1); then
+      host_rc=0
+    else
+      host_rc=$?
+    fi
     case "$host_rc" in
       0)
         printf '%s\n' "$out" | grep -Eq "^teardown $ID complete" || host_rc=-1 ;;
