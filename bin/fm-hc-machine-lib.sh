@@ -27,7 +27,7 @@
 #   fm_hcm_host_spawn <session> <machine> <host-home> <host-session> <space> <spawn args...>   (args start with the task id)
 #   fm_hcm_host_record <session> <machine> <host-home> <host-session> <id>
 #   fm_hcm_host_teardown <session> <machine> <host-home> <host-session> <id> [--force]
-#   fm_hcm_host_has_report <session> <machine> <host-home> <id>
+#   fm_hcm_host_has_report <session> <machine> <host-home> <id>   0 present, 1 absent, 2 unknown
 #
 # Record fields follow section 4.2 of the hc-remote-design report: backend,
 # hc_session, hc_terminal=<machine>/t<n>, window=<session>:<machine>/t<n>,
@@ -320,8 +320,9 @@ fm_hcm_project_origin() {  # <project-dir>
     *) fm_hcm_err "the project's origin is not a remote URL the host can clone; a local path cannot run on a machine"; return 1 ;;
   esac
   authority=${rest%%/*}
-  case "$authority" in
-    *:*@*) fm_hcm_err "the project's origin embeds credentials; use a plain URL"; return 1 ;;
+  case "$origin" in
+    ssh://*) case "$authority" in *:*@*) fm_hcm_err "the project's origin embeds credentials; use a plain URL"; return 1 ;; esac ;;
+    *) case "$authority" in *@*) fm_hcm_err "the project's origin embeds credentials; use a plain URL"; return 1 ;; esac ;;
   esac
   case "$origin" in
     ''|-*|*[[:space:]]*|*[![:print:]]*) fm_hcm_err "the project's origin is not usable"; return 1 ;;
@@ -392,6 +393,12 @@ fm_hcm_host_teardown() {  # <session> <machine> <host-home> <host-session> <id> 
     --env "HC_SESSION=$hsession" -- "$host_home/bin/fm-teardown.sh" "$id" "$@"
 }
 
-fm_hcm_host_has_report() {  # <session> <machine> <host-home> <id>
-  fm_hcm_exec "$1" "$2" 60 -- test -s "$3/data/$4/report.md" >/dev/null 2>&1
+fm_hcm_host_has_report() {  # <session> <machine> <host-home> <id>; 0 present, 1 confirmed absent, 2 unknown
+  local out
+  out=$(fm_hcm_exec "$1" "$2" 60 -- sh -c 'if test -s "$1"; then echo present; else echo absent; fi' _ "$3/data/$4/report.md" 2>/dev/null) || return 2
+  case "$out" in
+    *present*) return 0 ;;
+    *absent*) return 1 ;;
+    *) return 2 ;;
+  esac
 }

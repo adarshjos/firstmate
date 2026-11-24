@@ -1926,20 +1926,16 @@ spawn_machine_task() {
   [ -z "$MODEL" ] || host_args+=(--model "$MODEL")
   [ -z "$EFFORT" ] || host_args+=(--effort "$EFFORT")
   host_args+=(--dispatch-override "${DISPATCH_OVERRIDE:-resolved by parent home}")
-  if ! host_out=$(fm_hcm_host_spawn "$session" "$machine" "$host_home" "$hsession" "$space" "${host_args[@]}"); then
-    printf '%s\n' "$host_out" >&2
-    echo "error: the spawn of $ID on machine '$machine' failed; no record was written here" >&2
-    exit 1
-  fi
   spawn_machine_cleanup_host() {  # <why>
-    local cleanup_out
+    local cleanup_out has_report=0
     if cleanup_out=$(fm_hcm_host_teardown "$session" "$machine" "$host_home" "$hsession" "$ID" 2>&1); then
       echo "error: $1; the host task for $ID on '$machine' was cleaned up" >&2
       return 0
     fi
     # A fresh scout has no work to protect, and a refusal here is only the
     # missing-report gate. A scout that already wrote a report is kept.
-    if [ "$KIND" = scout ] && ! fm_hcm_host_has_report "$session" "$machine" "$host_home" "$ID" &&
+    fm_hcm_host_has_report "$session" "$machine" "$host_home" "$ID" || has_report=$?
+    if [ "$KIND" = scout ] && [ "$has_report" = 1 ] &&
       cleanup_out=$(fm_hcm_host_teardown "$session" "$machine" "$host_home" "$hsession" "$ID" --force 2>&1); then
       echo "error: $1; the scratch host task for $ID on '$machine' was discarded" >&2
       return 0
@@ -1947,6 +1943,11 @@ spawn_machine_task() {
     echo "error: $1; the host task for $ID on '$machine' is still there (cleanup refused: ${cleanup_out##*$'\n'}); inspect it on the host, then tear it down" >&2
     return 1
   }
+  if ! host_out=$(fm_hcm_host_spawn "$session" "$machine" "$host_home" "$hsession" "$space" "${host_args[@]}"); then
+    printf '%s\n' "$host_out" >&2
+    spawn_machine_cleanup_host "the spawn of $ID on machine '$machine' failed and may have left host state; no record was written here" || true
+    exit 1
+  fi
   if ! host_meta=$(fm_hcm_host_record "$session" "$machine" "$host_home" "$hsession" "$ID") ||
     ! host_row=$(printf '%s\n' "$host_meta" | fm_hcm_parse_host_record); then
     spawn_machine_cleanup_host "the host spawn of $ID left no usable task record" || true
@@ -1970,7 +1971,7 @@ spawn_machine_task() {
   fm_lock_acquire_wait "$SPAWN_META_LOCK"
   SPAWN_META_LOCK_HELD=1
   SPAWN_META_TMP="$STATE/.$ID.meta.spawn.${BASHPID:-$$}"
-  {
+  (
     fm_hcm_record_fields "$session" "$machine" "$term" "$host_home" "$host_tag" "$wt" || exit 1
     echo "endpoint_task_id=$ID"
     echo "project=$PROJ_ABS"
@@ -1986,7 +1987,7 @@ spawn_machine_task() {
     [ -z "$DISPATCH_OVERRIDE" ] || printf 'dispatch_override=%s\n' "$DISPATCH_OVERRIDE"
     [ -z "$BUSY_GEN" ] || echo "busy_gen=$BUSY_GEN"
     echo "spawn_gen=$SPAWN_GEN"
-  } >"$SPAWN_META_TMP" || {
+  ) >"$SPAWN_META_TMP" || {
     spawn_machine_cleanup_host "the task record for $ID could not be prepared" || true
     "$FM_ROOT/bin/fm-busy-event.sh" retire "$STATE" "$ID" --gen "$BUSY_GEN" >/dev/null 2>&1 || true
     exit 1

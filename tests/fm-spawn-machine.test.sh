@@ -405,6 +405,7 @@ test_host_spawn_failure_leaves_no_record() {
   [ "$rc" -ne 0 ] || fail "a failed host spawn must fail the spawn"
   assert_contains "$out" "stub spawn failed" "the host's own error is shown"
   assert_absent "$W_HOME/state/mt1.meta" "no record after a failed host spawn"
+  assert_contains "$(cat "$W_HOST/teardown.args")" "mt1" "a failed host spawn is cleaned up on the host"
   pass "machine spawn: a failed host spawn leaves no Mac record"
 }
 

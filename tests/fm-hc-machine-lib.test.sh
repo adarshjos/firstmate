@@ -341,7 +341,7 @@ test_project_origin_accepts_remote_urls_only() {
     git -C "$repo" config remote.origin.url "$url"
     assert_equals "$url" "$(lib_shell "fm_hcm_project_origin '$repo'")" "a remote URL passes: $url"
   done
-  for url in "$D/local/path" ../relative file:///tmp/x https://user:pw@github.com/o/r.git; do
+  for url in "$D/local/path" ../relative file:///tmp/x https://user:pw@github.com/o/r.git https://ghp_token@github.com/o/r.git; do
     git -C "$repo" config remote.origin.url "$url"
     rc=0; lib_shell "fm_hcm_project_origin '$repo'" >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ] || fail "refused: $url"
