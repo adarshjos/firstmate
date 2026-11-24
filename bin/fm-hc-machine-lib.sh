@@ -37,7 +37,7 @@ FM_HCM_DEFAULT_MACHINE=agent-host
 FM_HCM_DEFAULT_PROJECTS=bqproxyserv,cloudprovisionservice
 FM_HCM_DEFAULT_HOST_HOME=/home/agent/firstmate
 
-if ! type fm_backend_hc_env_run >/dev/null 2>&1; then
+if ! type fm_backend_hc_env_run >/dev/null 2>&1 || ! type fm_meta_get >/dev/null 2>&1; then
   # shellcheck source=bin/fm-backend.sh
   . "$FM_HCM_LIB_DIR/fm-backend.sh"
   fm_backend_source hc
@@ -73,7 +73,7 @@ fm_hcm_config_file() { printf '%s/config/hc-machines\n' "${FM_HOME:?FM_HOME is n
 # fm_hcm_entry_field <machine> <key>: the value on the machine's line. Returns
 # 1 when the machine has no line.
 fm_hcm_entry_field() {  # <machine> <key>
-  local machine=$1 key=$2 file line tok found=0 value=''
+  local machine=$1 key=$2 file line tok found=0 value='' toks
   file=$(fm_hcm_config_file)
   if [ ! -e "$file" ]; then
     [ "$machine" = "$FM_HCM_DEFAULT_MACHINE" ] || return 1
@@ -86,11 +86,10 @@ fm_hcm_entry_field() {  # <machine> <key>
   [ -r "$file" ] || { fm_hcm_err "cannot read $file"; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ''|'#'*) continue ;; esac
-    # shellcheck disable=SC2086
-    set -- $line
-    [ "${1:-}" = "machine=$machine" ] || continue
+    read -r -a toks <<< "$line"
+    [ "${toks[0]:-}" = "machine=$machine" ] || continue
     found=1
-    for tok in "$@"; do
+    for tok in "${toks[@]}"; do
       case "$tok" in "$key="*) value=${tok#*=} ;; esac
     done
     break
@@ -100,13 +99,13 @@ fm_hcm_entry_field() {  # <machine> <key>
 }
 
 fm_hcm_project_allowed() {  # <machine> <project>
-  local machine=${1:-} project=${2:-} projects p
+  local machine=${1:-} project=${2:-} projects p parts
   fm_backend_hc_atom_valid "$machine" || { fm_hcm_err "refusing hc machine name '$machine'"; return 1; }
   fm_hcm_project_atom_ok "$project" || { fm_hcm_err "refusing project name '$project'"; return 1; }
   projects=$(fm_hcm_entry_field "$machine" projects) \
     || { fm_hcm_err "hc machine '$machine' is not in the allow-list $(fm_hcm_config_file)"; return 1; }
-  local IFS=,
-  for p in $projects; do
+  IFS=, read -r -a parts <<< "$projects"
+  for p in ${parts[@]+"${parts[@]}"}; do
     [ "$p" = "$project" ] && return 0
   done
   fm_hcm_err "project '$project' is not allowed on hc machine '$machine'"

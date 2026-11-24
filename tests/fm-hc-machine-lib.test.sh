@@ -140,6 +140,10 @@ test_allow_list_refuses_other_projects() {
   rc=0; lib_shell "fm_hcm_project_allowed agent-host bqproxyserv" >/dev/null 2>&1 || rc=$?
   expect_code 1 "$rc" "the file replaces the built-in entries"
   assert_equals /srv/fm "$(lib_shell "fm_hcm_host_home agent-host")" "the configured host home is read"
+  printf 'machine=agent-host projects=*\n' > "$HOMEDIR/config/hc-machines"
+  : > "$D/home/alpha"
+  rc=0; ( cd "$D/home" && lib_shell "fm_hcm_project_allowed agent-host alpha" ) >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "a wildcard in the file is never expanded against the caller's folder"
   : > "$HOMEDIR/config/hc-machines"
   rc=0; lib_shell "fm_hcm_project_allowed agent-host alpha" >/dev/null 2>&1 || rc=$?
   expect_code 1 "$rc" "an empty file allows nothing"
