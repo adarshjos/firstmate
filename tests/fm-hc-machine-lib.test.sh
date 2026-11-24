@@ -371,6 +371,33 @@ test_host_spawn_and_teardown_build_one_exec_each() {
   pass "host spawn and teardown each build one pinned exec call"
 }
 
+test_attestation_parse_and_meta_set() {
+  local out rc
+  setup_case attest
+  printf 'kind=scout\ndecisions_reviewed=1\ndecision_keys=\n' > "$D/host.meta"
+  out=$(lib_shell "fm_hcm_attestation_parse < '$D/host.meta'") || fail "an attested record parses"
+  assert_equals "" "$out" "an empty inventory prints an empty line"
+  printf 'decisions_reviewed=1\ndecision_keys=a,b\n' > "$D/host2.meta"
+  out=$(lib_shell "fm_hcm_attestation_parse < '$D/host2.meta'") || fail "a held inventory parses"
+  assert_equals "a,b" "$out" "the inventory is printed"
+  rc=0; lib_shell "printf 'kind=scout\n' | fm_hcm_attestation_parse" >/dev/null || rc=$?
+  expect_code 1 "$rc" "an unattested record is reported"
+  printf 'a=1\nhost_teardown=no\nb=2\n' > "$D/m.meta"
+  lib_shell "fm_hcm_meta_set '$D/m.meta' host_teardown yes; fm_hcm_meta_set '$D/m.meta' c 3" || fail "meta_set writes"
+  assert_equals "a=1,host_teardown=yes,b=2,c=3" "$(paste -sd, "$D/m.meta")" "a key is replaced in place and a new key appended"
+  rc=0; lib_shell "fm_hcm_meta_set '$D/m.meta' 'bad key' x" >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "a bad key is refused"
+  pass "attestation parsing and record updates behave"
+}
+
+test_file_read_refuses_bad_paths() {
+  local rc
+  setup_case fread
+  rc=0; lib_shell "fm_hcm_file_read fmtest m1 relative" >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "a relative path is refused"
+  pass "file read refuses a relative path"
+}
+
 fm_test_run \
   test_path_map_rewrites_the_root_prefix \
   test_path_map_refuses_a_leftover_root \
@@ -386,4 +413,6 @@ fm_test_run \
   test_parse_host_record_reads_terminal_and_worktree \
   test_host_session_defaults_and_reads_the_entry \
   test_project_origin_accepts_remote_urls_only \
-  test_host_spawn_and_teardown_build_one_exec_each
+  test_host_spawn_and_teardown_build_one_exec_each \
+  test_attestation_parse_and_meta_set \
+  test_file_read_refuses_bad_paths

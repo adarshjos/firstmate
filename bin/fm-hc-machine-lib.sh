@@ -28,6 +28,14 @@
 #   fm_hcm_host_record <session> <machine> <host-home> <host-session> <id>
 #   fm_hcm_host_teardown <session> <machine> <host-home> <host-session> <id> [--force]
 #   fm_hcm_host_has_report <session> <machine> <host-home> <id>   0 present, 1 absent, 2 unknown
+#   fm_hcm_file_read <session> <machine> <abs path> [max bytes]   bounded body on stdout
+#   fm_hcm_attestation_parse         (host record on stdin) decision_keys; 1 when not attested
+#   fm_hcm_meta_set <meta> <key> <value>   replace or append one line (caller holds the meta lock)
+#
+# Teardown (bin/fm-teardown.sh) reads the host's completion attestation
+# (decisions_reviewed=1 and decision_keys= in the host record) through
+# fm_hcm_file_read and mirrors it with fm_hcm_meta_set. Only an empty
+# decision_keys mirrors: the Mac cannot verify tasks held on the host.
 #
 # Record fields follow section 4.2 of the hc-remote-design report: backend,
 # hc_session, hc_terminal=<machine>/t<n>, window=<session>:<machine>/t<n>,
@@ -44,6 +52,7 @@ FM_HCM_DEFAULT_MACHINE=agent-host
 FM_HCM_DEFAULT_PROJECTS=bqproxyserv,cloudprovisionservice
 FM_HCM_DEFAULT_HOST_HOME=/home/agent/firstmate
 FM_HCM_DEFAULT_HOST_SESSION=fm-worker
+FM_HCM_FILE_READ_MAX=${FM_HCM_FILE_READ_MAX:-262144}
 
 if ! type fm_backend_hc_env_run >/dev/null 2>&1 || ! type fm_meta_get >/dev/null 2>&1; then
   # shellcheck source=bin/fm-backend.sh
@@ -401,4 +410,56 @@ fm_hcm_host_has_report() {  # <session> <machine> <host-home> <id>; 0 present, 1
     *absent*) return 1 ;;
     *) return 2 ;;
   esac
+}
+
+fm_hcm_file_read() {  # <session> <machine> <abs path> [max bytes]
+  local session=${1:-} machine=${2:-} path=${3:-} max=${4:-$FM_HCM_FILE_READ_MAX} tmp size rc=0
+  fm_backend_hc_atom_valid "$session" || { fm_hcm_err "refusing hc session '$session'"; return 1; }
+  fm_backend_hc_atom_valid "$machine" || { fm_hcm_err "refusing hc machine name '$machine'"; return 1; }
+  fm_hcm_abs_path_ok "$path" || { fm_hcm_err "the host path '$path' is not an absolute path"; return 1; }
+  case "$max" in ''|*[!0-9]*) fm_hcm_err "the read cap '$max' is not a number of bytes"; return 1 ;; esac
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-hcm-read.XXXXXX") || return 1
+  fm_backend_hc_env_run "$session" file read --on "$machine" "$path" > "$tmp" 2>/dev/null || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$tmp"
+    fm_hcm_err "could not read '$path' on '$machine'"
+    return 1
+  fi
+  size=$(LC_ALL=C wc -c < "$tmp" | tr -d ' ')
+  if [ "$size" -gt "$max" ]; then
+    rm -f "$tmp"
+    fm_hcm_err "'$path' on '$machine' is larger than $max bytes"
+    return 1
+  fi
+  cat "$tmp"
+  rm -f "$tmp"
+}
+
+fm_hcm_attestation_parse() {  # stdin: the host task record
+  local line reviewed='' keys=''
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      decisions_reviewed=*) reviewed=${line#*=} ;;
+      decision_keys=*) keys=${line#*=} ;;
+    esac
+  done
+  [ "$reviewed" = 1 ] || return 1
+  printf '%s\n' "$keys"
+}
+
+fm_hcm_meta_set() {  # <meta> <key> <value>
+  local meta=${1:-} key=${2:-} value=${3:-} tmp
+  [ -f "$meta" ] && [ ! -L "$meta" ] || { fm_hcm_err "no task record at '$meta'"; return 1; }
+  case "$key" in ''|*[!a-z_]*) fm_hcm_err "refusing record key '$key'"; return 1 ;; esac
+  case "$value" in *[!A-Za-z0-9._,-]*) fm_hcm_err "refusing record value for '$key'"; return 1 ;; esac
+  tmp=$(mktemp "$(dirname "$meta")/.$(basename "$meta").XXXXXX") || return 1
+  if ! awk -v key="$key" -v value="$value" '
+      index($0, key "=") == 1 { if (!done) { print key "=" value; done = 1 } next }
+      { print }
+      END { if (!done) print key "=" value }
+    ' "$meta" > "$tmp" || ! mv -f -- "$tmp" "$meta"; then
+    rm -f "$tmp"
+    fm_hcm_err "could not update '$key' in '$meta'"
+    return 1
+  fi
 }
