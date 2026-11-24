@@ -691,6 +691,45 @@ test_claude_hooks_stale_incarnation_harmless() {
   pass "claude hook events from a superseded incarnation are rejected without breaking the hook"
 }
 
+JETSTREAM_DENIES='mcp__jetstream__begin mcp__jetstream__dispatch mcp__jetstream__lifecycle mcp__jetstream__login mcp__plugin_jetstream_sanctum__write'
+
+assert_jetstream_denies() {  # <settings-file> <label>
+  local file=$1 label=$2 rule
+  for rule in $JETSTREAM_DENIES; do
+    jq -e --arg r "$rule" '.permissions.deny // [] | index($r) != null' "$file" >/dev/null       || fail "$label does not deny $rule"
+  done
+  jq -e '[.permissions.deny[] | select(contains("*") or contains("retrieve"))] | length == 0' "$file" >/dev/null     || fail "$label denies by wildcard or touches the Sanctum retrieve tool"
+}
+
+test_claude_worker_denies_jetstream_write_tools() {
+  local rec id=busy-cl-deny out
+  rec=$(make_spawn_case claude-deny claude "$id")
+  read_case_record "$rec"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
+  expect_code 0 $? "claude spawn should succeed: $out"
+  assert_jetstream_denies "$WT_DIR/.claude/settings.local.json" "claude worker settings"
+  pass "a claude worker denies the Jetstream dispatch, lifecycle and write tools by exact name"
+}
+
+test_claude_secondmate_denies_jetstream_write_tools() {
+  local case_dir id=sm-claude-deny out
+  case_dir="$TMP_ROOT/sm-claude-deny"
+  out=$(spawn_secondmate_harness "$case_dir" "$id" claude) \
+    || fail "claude secondmate spawn failed: $out"
+  assert_jetstream_denies "$case_dir/primary/state/$id.claude-settings.json" "claude secondmate settings"
+  pass "a claude secondmate denies the same Jetstream tools through its state settings file"
+}
+
+test_non_claude_worker_gets_no_claude_deny_file() {
+  local rec id=busy-gm-deny out
+  rec=$(make_spawn_case gemini-deny gemini "$id")
+  read_case_record "$rec"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
+  expect_code 0 $? "gemini spawn should succeed: $out"
+  assert_absent "$WT_DIR/.claude/settings.local.json" "a non-claude worker received Claude settings"
+  pass "a non-claude worker gets no Claude settings file"
+}
+
 test_codex_unverified_until_a_semantic_source_exists() {
   local rec id=busy-cx-1 out state
   rec=$(make_spawn_case codex-unverified codex "$id")
@@ -1340,6 +1379,9 @@ test_opencode_plugin_applies_events_in_emission_order
 test_opencode_plugin_v2_applies_events_in_emission_order
 test_claude_hooks_semantic_lifecycle
 test_claude_hooks_stale_incarnation_harmless
+test_claude_worker_denies_jetstream_write_tools
+test_claude_secondmate_denies_jetstream_write_tools
+test_non_claude_worker_gets_no_claude_deny_file
 test_gemini_hooks_semantic_lifecycle
 test_gemini_hooks_stale_incarnation_harmless
 test_raw_gemini_launch_has_no_semantic_wiring
