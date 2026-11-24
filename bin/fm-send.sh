@@ -298,7 +298,7 @@ fm_send_push_machine_record() { # <meta-file> <task-id> <record-path>
   machine=${row%%|*}
   host_home=$(printf '%s' "$row" | cut -d'|' -f3)
   session=$(fm_meta_get "$meta" hc_session)
-  body=$(fm_task_inbox_body "$rec"; printf x) || return 1
+  body=$(fm_task_inbox_body "$rec" && printf x) || return 1
   body=${body%x}
   printf '%s' "$body" | fm_hcm_exec "$session" "$machine" 60 \
     --cwd "$host_home" --env "FM_HOME=$host_home" --stdin -- \
