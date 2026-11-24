@@ -317,6 +317,60 @@ test_parse_host_record_reads_terminal_and_worktree() {
   pass "the host record parser reads the terminal and worktree and refuses bad shapes"
 }
 
+test_host_session_defaults_and_reads_the_entry() {
+  setup_case hsess
+  assert_equals "fm-worker" "$(lib_shell "fm_hcm_host_session agent-host")" "the built-in entry uses fm-worker"
+  printf 'machine=agent-host projects=a host_session=fm-hclab-x\n' > "$HOMEDIR/config/hc-machines"
+  assert_equals "fm-hclab-x" "$(lib_shell "fm_hcm_host_session agent-host")" "host_session= overrides the default"
+  printf 'machine=agent-host projects=a host_session=bad/name\n' > "$HOMEDIR/config/hc-machines"
+  local rc=0
+  lib_shell "fm_hcm_host_session agent-host" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "an unsafe host session is refused"
+  rc=0
+  lib_shell "fm_hcm_host_session other" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "an unlisted machine is refused"
+  pass "the host session defaults to fm-worker and reads host_session="
+}
+
+test_project_origin_accepts_remote_urls_only() {
+  local repo rc url
+  setup_case origin
+  repo="$D/proj"
+  git init -q "$repo"
+  for url in https://github.com/OnePayPal/bqproxyserv.git git@github.com:OnePayPal/bqproxyserv.git ssh://git@github.com/OnePayPal/x.git; do
+    git -C "$repo" config remote.origin.url "$url"
+    assert_equals "$url" "$(lib_shell "fm_hcm_project_origin '$repo'")" "a remote URL passes: $url"
+  done
+  for url in "$D/local/path" ../relative file:///tmp/x https://user:pw@github.com/o/r.git; do
+    git -C "$repo" config remote.origin.url "$url"
+    rc=0; lib_shell "fm_hcm_project_origin '$repo'" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || fail "refused: $url"
+  done
+  git -C "$repo" config --unset remote.origin.url
+  rc=0; lib_shell "fm_hcm_project_origin '$repo'" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "a project with no origin is refused"
+  pass "the project origin must be a remote URL without credentials"
+}
+
+test_host_spawn_and_teardown_build_one_exec_each() {
+  local line
+  setup_case hostcalls
+  lib_shell "fm_hcm_host_spawn fmtest agent-host '$HOST_ROOT' fm-worker fm-tag t1 '$HOST_ROOT/projects/p' --scout --harness claude" >/dev/null
+  line=$(tail -1 "$D/log")
+  assert_contains "$line" $'\x1f--timeout\x1f600' "the spawn uses the 600 second cap"
+  assert_contains "$line" $'\x1f--env\x1fFM_HOME='"$HOST_ROOT" "the host home is pinned"
+  assert_contains "$line" $'\x1f--env\x1fHC_SESSION=fm-worker' "the host session is pinned"
+  assert_contains "$line" $'\x1f--env\x1fFM_HC_SPACE=fm-tag' "the space is pinned"
+  assert_contains "$line" "$HOST_ROOT/bin/fm-spawn.sh"$'\x1ft1\x1f'"$HOST_ROOT/projects/p"$'\x1f--scout' "the spawn gets its arguments"
+  lib_shell "fm_hcm_host_teardown fmtest agent-host '$HOST_ROOT' fm-worker t1 --force" >/dev/null
+  line=$(tail -1 "$D/log")
+  assert_contains "$line" "$HOST_ROOT/bin/fm-teardown.sh"$'\x1ft1\x1f--force' "teardown passes the task and flag"
+  local rc=0
+  lib_shell "fm_hcm_host_spawn fmtest agent-host '$HOST_ROOT' 'bad session' fm-tag t1" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "an unsafe host session is refused"
+  pass "host spawn and teardown each build one pinned exec call"
+}
+
 fm_test_run \
   test_path_map_rewrites_the_root_prefix \
   test_path_map_refuses_a_leftover_root \
@@ -329,4 +383,7 @@ fm_test_run \
   test_code_sync_refuses_a_mismatched_head_dirty_tree_and_oversize_bundle \
   test_record_fields_round_trip_through_a_task_record \
   test_record_fields_refuse_unsafe_values \
-  test_parse_host_record_reads_terminal_and_worktree
+  test_parse_host_record_reads_terminal_and_worktree \
+  test_host_session_defaults_and_reads_the_entry \
+  test_project_origin_accepts_remote_urls_only \
+  test_host_spawn_and_teardown_build_one_exec_each

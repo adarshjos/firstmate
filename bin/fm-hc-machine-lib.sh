@@ -21,6 +21,13 @@
 #   fm_hcm_record_read <meta>        machine|terminal|host_home|hometag|host_worktree
 #   fm_hcm_record_host_worktree <meta>
 #   fm_hcm_parse_host_record         (host record on stdin) terminal|worktree
+#   fm_hcm_host_session <machine>                  the host's hc session (host_session=, default fm-worker)
+#   fm_hcm_project_origin <project-dir>            the clone's remote URL; refuses local and credential origins
+#   fm_hcm_stage <session> <machine> <host-home> <code-root> <project> <origin> <mac-root> <id> <brief>
+#   fm_hcm_host_spawn <session> <machine> <host-home> <host-session> <space> <spawn args...>   (args start with the task id)
+#   fm_hcm_host_record <session> <machine> <host-home> <host-session> <id>
+#   fm_hcm_host_teardown <session> <machine> <host-home> <host-session> <id> [--force]
+#   fm_hcm_host_has_report <session> <machine> <host-home> <id>
 #
 # Record fields follow section 4.2 of the hc-remote-design report: backend,
 # hc_session, hc_terminal=<machine>/t<n>, window=<session>:<machine>/t<n>,
@@ -36,6 +43,7 @@ FM_HCM_LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 FM_HCM_DEFAULT_MACHINE=agent-host
 FM_HCM_DEFAULT_PROJECTS=bqproxyserv,cloudprovisionservice
 FM_HCM_DEFAULT_HOST_HOME=/home/agent/firstmate
+FM_HCM_DEFAULT_HOST_SESSION=fm-worker
 
 if ! type fm_backend_hc_env_run >/dev/null 2>&1 || ! type fm_meta_get >/dev/null 2>&1; then
   # shellcheck source=bin/fm-backend.sh
@@ -289,4 +297,101 @@ fm_hcm_parse_host_record() {  # stdin: the host task record
   fm_hcm_terminal_ok "$term" || { fm_hcm_err "the host record has no usable hc_terminal"; return 1; }
   fm_hcm_abs_path_ok "$wt" || { fm_hcm_err "the host record has no usable worktree"; return 1; }
   printf '%s|%s\n' "$term" "$wt"
+}
+
+fm_hcm_host_session() {  # <machine>
+  local machine=${1:-} s
+  fm_backend_hc_atom_valid "$machine" || { fm_hcm_err "refusing hc machine name '$machine'"; return 1; }
+  s=$(fm_hcm_entry_field "$machine" host_session) \
+    || { fm_hcm_err "hc machine '$machine' is not in the allow-list $(fm_hcm_config_file)"; return 1; }
+  [ -n "$s" ] || s=$FM_HCM_DEFAULT_HOST_SESSION
+  fm_backend_hc_atom_valid "$s" || { fm_hcm_err "refusing host hc session '$s'"; return 1; }
+  printf '%s\n' "$s"
+}
+
+# The host clones from this URL with its own credential, so a path on this
+# Mac cannot work and a URL that embeds a password must never travel.
+fm_hcm_project_origin() {  # <project-dir>
+  local dir=${1:-} origin rest authority
+  origin=$(git -C "$dir" config --get remote.origin.url 2>/dev/null) || origin=''
+  case "$origin" in
+    https://*|ssh://*|git://*) rest=${origin#*://} ;;
+    git@*:*) rest='' ;;
+    *) fm_hcm_err "the project's origin is not a remote URL the host can clone; a local path cannot run on a machine"; return 1 ;;
+  esac
+  authority=${rest%%/*}
+  case "$authority" in
+    *:*@*) fm_hcm_err "the project's origin embeds credentials; use a plain URL"; return 1 ;;
+  esac
+  case "$origin" in
+    ''|-*|*[[:space:]]*|*[![:print:]]*) fm_hcm_err "the project's origin is not usable"; return 1 ;;
+  esac
+  printf '%s\n' "$origin"
+}
+
+# Everything the host needs before its own spawn: the mapped brief, a ready
+# machine, a passing doctor, the code at this home's commit, the project clone,
+# and the brief on the host. The brief is mapped first so an unmappable one
+# costs no host call.
+fm_hcm_stage() {  # <session> <machine> <host-home> <code-root> <project> <origin> <mac-root> <id> <brief>
+  local session=${1:-} machine=${2:-} host_home=${3:-} code=${4:-} project=${5:-} origin=${6:-} mac=${7:-} id=${8:-} brief=${9:-}
+  local mapped out
+  fm_hcm_project_atom_ok "$id" || { fm_hcm_err "refusing task id '$id'"; return 1; }
+  fm_hcm_project_atom_ok "$project" || { fm_hcm_err "refusing project name '$project'"; return 1; }
+  mapped=$(mktemp "${TMPDIR:-/tmp}/fm-hcm-brief.XXXXXX") || return 1
+  if ! fm_hcm_map_brief "$brief" "$mac" "$host_home" > "$mapped"; then
+    rm -f "$mapped"
+    return 1
+  fi
+  fm_backend_hc_machine_ready "$session" "$machine" || { rm -f "$mapped"; return 1; }
+  if ! out=$(fm_hcm_exec "$session" "$machine" 120 --cwd "$host_home" --env "FM_HOME=$host_home" -- \
+    "$host_home/bin/fm-worker-host.sh" doctor 2>&1); then
+    rm -f "$mapped"
+    fm_hcm_err "the doctor on '$machine' found missing tools"
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  fm_hcm_sync_code "$session" "$machine" "$host_home" "$code" >/dev/null || { rm -f "$mapped"; return 1; }
+  if ! fm_hcm_exec "$session" "$machine" 300 --cwd "$host_home" --env "FM_HOME=$host_home" -- \
+    "$host_home/bin/fm-worker-host.sh" ensure-project "$project" "$origin" >/dev/null; then
+    rm -f "$mapped"
+    fm_hcm_err "could not prepare project '$project' on '$machine'"
+    return 1
+  fi
+  if ! fm_hcm_file_write "$session" "$machine" "$host_home/data/$id/brief.md" < "$mapped"; then
+    rm -f "$mapped"
+    fm_hcm_err "could not write the brief to '$machine'"
+    return 1
+  fi
+  rm -f "$mapped"
+}
+
+# The host's own spawn, one exec call. HC_SESSION and FM_HC_SPACE route the
+# terminal into the host's session and this home's space.
+fm_hcm_host_spawn() {  # <session> <machine> <host-home> <host-session> <space> <spawn args...>
+  local session=${1:-} machine=${2:-} host_home=${3:-} hsession=${4:-} space=${5:-}
+  [ "$#" -ge 6 ] || { fm_hcm_err "fm_hcm_host_spawn: usage: <session> <machine> <host-home> <host-session> <space> <spawn args...>"; return 1; }
+  shift 5
+  fm_backend_hc_atom_valid "$hsession" || { fm_hcm_err "refusing host hc session '$hsession'"; return 1; }
+  fm_backend_hc_atom_valid "$space" || { fm_hcm_err "refusing hc space '$space'"; return 1; }
+  fm_hcm_exec "$session" "$machine" 600 --cwd "$host_home" --env "FM_HOME=$host_home" \
+    --env "HC_SESSION=$hsession" --env "FM_HC_SPACE=$space" -- "$host_home/bin/fm-spawn.sh" "$@"
+}
+
+fm_hcm_host_record() {  # <session> <machine> <host-home> <host-session> <id>
+  local session=${1:-} machine=${2:-} host_home=${3:-} id=${5:-}
+  fm_hcm_project_atom_ok "$id" || { fm_hcm_err "refusing task id '$id'"; return 1; }
+  fm_hcm_exec "$session" "$machine" 60 -- cat "$host_home/state/$id.meta"
+}
+
+fm_hcm_host_teardown() {  # <session> <machine> <host-home> <host-session> <id> [--force]
+  local session=${1:-} machine=${2:-} host_home=${3:-} hsession=${4:-} id=${5:-}
+  fm_hcm_project_atom_ok "$id" || { fm_hcm_err "refusing task id '$id'"; return 1; }
+  shift 5
+  fm_hcm_exec "$session" "$machine" 600 --cwd "$host_home" --env "FM_HOME=$host_home" \
+    --env "HC_SESSION=$hsession" -- "$host_home/bin/fm-teardown.sh" "$id" "$@"
+}
+
+fm_hcm_host_has_report() {  # <session> <machine> <host-home> <id>
+  fm_hcm_exec "$1" "$2" 60 -- test -s "$3/data/$4/report.md" >/dev/null 2>&1
 }
