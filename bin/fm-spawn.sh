@@ -6985,6 +6985,9 @@ BUSY_GEN=
     # (jetstream plugin tools; sanctum write is its knowledge write). Exact
     # names only: a wildcard would also block sanctum retrieve.
     deny_json='"permissions":{"deny":["mcp__jetstream__begin","mcp__jetstream__dispatch","mcp__jetstream__lifecycle","mcp__jetstream__login","mcp__plugin_jetstream_sanctum__write"]},'
+    # The plugin also sends a typed Jira prompt to the cluster on its own
+    # (promptDispatch defaults to auto), so switch that off for workers too.
+    deny_json="$deny_json"'"pluginConfigs":{"jetstream@jetstream-cli":{"options":{"promptDispatch":"off"}}},'
     if [ "$KIND" = secondmate ]; then
       session_keys='"feedbackDrafts":"off",'
       if [ "$KEEP_AI_TRAILERS" != 1 ]; then

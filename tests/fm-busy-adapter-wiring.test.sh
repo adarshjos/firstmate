@@ -699,6 +699,7 @@ assert_jetstream_denies() {  # <settings-file> <label>
     jq -e --arg r "$rule" '.permissions.deny // [] | index($r) != null' "$file" >/dev/null       || fail "$label does not deny $rule"
   done
   jq -e '[.permissions.deny[] | select(contains("*") or contains("retrieve"))] | length == 0' "$file" >/dev/null     || fail "$label denies by wildcard or touches the Sanctum retrieve tool"
+  jq -e '.pluginConfigs["jetstream@jetstream-cli"].options.promptDispatch == "off"' "$file" >/dev/null     || fail "$label does not set promptDispatch off for the jetstream plugin"
 }
 
 test_claude_worker_denies_jetstream_write_tools() {
