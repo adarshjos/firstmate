@@ -95,6 +95,8 @@ DOCUMENT_LOCAL_FAILURE=2
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-pending-reply-lib.sh
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
+# shellcheck source=bin/fm-status-ingest-lib.sh
+. "$SCRIPT_DIR/fm-status-ingest-lib.sh"
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,66p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
@@ -486,77 +488,13 @@ fetch_document() { # <id> <remote-relative> <result-var>
   printf -v "$result_var" '%s' "$local_rel"
 }
 
-# The one adaptation a machine boundary forces on the mirrored bytes: NUL and
-# every other C0 control except tab and newline, plus DEL, become '?'. Printable
-# ASCII and every high byte pass through untouched, so ordinary UTF-8 notes
-# mirror exactly as a local secondmate would have written them. Newlines remain
-# framing rather than payload bytes, and blank separators are not carried into
-# the parent status stream.
-normalize_payload() { # <source> <destination>
-  LC_ALL=C tr '\000-\010\013-\037\177' '?' < "$1" > "$2"
-}
-
-# Adapter-authored escalations and notes use exact-byte append suppression.
-# Their callers first apply fm-classify-lib.sh's retry contract and stamp only
-# the line they append. Mirrored payload lines keep their source time (or its
-# absence) and use their pre-rewrite source identity in stage_mirror_lines
-# instead, because delivery state can change between replays.
-# Returns 0 appended, 1 already present, 2 the write itself failed.
-append_status_once() { # <status-file> <line>
-  grep -Fqx -- "$2" "$1" 2>/dev/null && return 1
-  printf '%s\n' "$2" >> "$1" || return 2
-  return 0
-}
-
-# Stage whole-stream additions by exact normalized source line, before pointer
-# rewriting. The caller appends status additions first and source identities
-# second: reversing that order could record a line the parent never received.
-# The record lives outside cursor state and survives adapter retirement because
-# the parent status stream it describes survives that retirement too.
-stage_mirror_lines() { # <source> <rewritten> <source-record> <status> <status-additions> <source-additions>
-  LC_ALL=C awk \
-    -v rewritten_file="$2" \
-    -v source_record="$3" \
-    -v status_file="$4" \
-    -v status_additions="$5" \
-    -v source_additions="$6" '
-    BEGIN {
-      printf "%s", "" > status_additions
-      printf "%s", "" > source_additions
-      while ((getline line < source_record) > 0) mirrored[line] = 1
-      close(source_record)
-      while ((getline line < status_file) > 0) present[line] = 1
-      close(status_file)
-    }
-    {
-      source = $0
-      read_result = getline rewritten < rewritten_file
-      if (read_result <= 0) {
-        failed = 1
-        exit 1
-      }
-      if (source == "" || (source in mirrored)) next
-      mirrored[source] = 1
-      print source > source_additions
-      if (!(rewritten in present)) {
-        present[rewritten] = 1
-        print rewritten > status_additions
-      }
-    }
-    END {
-      if (!failed && (getline extra < rewritten_file) > 0) failed = 1
-      close(rewritten_file)
-      if (close(status_additions) != 0) failed = 1
-      if (close(source_additions) != 0) failed = 1
-      if (failed) exit 1
-    }
-  ' "$1"
-}
+normalize_payload() { fm_status_ingest_normalize "$@"; }
+append_status_once() { fm_status_ingest_append_once "$@"; }
 
 cmd_ingest() {
   local id=${1:-} result=${2:-} seq=${3:-} class blank payload normalized_payload schema status path from to from_hash to_hash payload_hash payload_bytes reason
   local actual_bytes actual_hash line doc local_doc appended=0 cursor_already=0 lock status_file source_record tmp
-  local fetch_rc append_rc offered='' delivered_map='' mirrored='' status_additions='' source_additions='' undelivered=''
+  local fetch_rc append_rc offered='' delivered_map='' mirrored='' undelivered=''
   validate_id "$id"
   [ -f "$result" ] && [ ! -L "$result" ] || die "result file is unavailable or unsafe: $result"
   class=$(classify_result "$result")
@@ -671,21 +609,8 @@ EOF
   mirrored="$tmp/mirrored"
   rewrite_document_pointers "$normalized_payload" "$delivered_map" "$mirrored" \
     || { fm_lock_release "$lock"; die "cannot rewrite remote document pointers"; }
-  status_additions="$tmp/status-additions"
-  source_additions="$tmp/source-additions"
-  : > "$status_additions" \
-    || { fm_lock_release "$lock"; die "cannot stage remote reply mirror identity"; }
-  : > "$source_additions" \
-    || { fm_lock_release "$lock"; die "cannot stage remote reply mirror identity"; }
-  stage_mirror_lines "$normalized_payload" "$mirrored" "$source_record" "$status_file" \
-    "$status_additions" "$source_additions" \
-    || { fm_lock_release "$lock"; die "cannot stage remote reply mirror identity"; }
-  cat "$status_additions" >> "$status_file" \
+  appended=$(fm_status_ingest_apply "$normalized_payload" "$mirrored" "$source_record" "$status_file" "$tmp") \
     || { fm_lock_release "$lock"; die "cannot append remote reply"; }
-  appended=$(LC_ALL=C awk 'END { print NR + 0 }' "$status_additions") \
-    || { fm_lock_release "$lock"; die "cannot count appended remote replies"; }
-  cat "$source_additions" >> "$source_record" \
-    || { fm_lock_release "$lock"; die "cannot commit remote reply mirror identity"; }
   # A note, never a decision: it stays visible without entering the open-decision
   # fold, so it cannot stand open the way a keyed block did.
   while IFS=$'\t' read -r doc reason || [ -n "$doc" ]; do
