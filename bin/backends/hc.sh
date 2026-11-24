@@ -298,6 +298,20 @@ fm_backend_hc_json_has() {  # <json> <key> <value>
   [[ $1 =~ $re ]]
 }
 
+# fm_backend_hc_expected_home_tag: the firstmate.home label a terminal at
+# <target> must carry. A machine terminal was labelled by the host's own spawn,
+# so it carries the host home's tag, recorded as host_hometag on the task
+# record whose window is <target>; every other terminal carries this home's tag.
+fm_backend_hc_expected_home_tag() {  # <target>
+  local meta tag=''
+  if [ -n "$(fm_backend_hc_address_machine "$FM_BACKEND_HC_ADDRESS")" ]; then
+    meta=$(fm_backend_meta_for_window "$1" "${FM_STATE_OVERRIDE:-$FM_HOME/state}" 2>/dev/null) || meta=
+    [ -z "$meta" ] || tag=$(fm_meta_get "$meta" host_hometag)
+  fi
+  [ -n "$tag" ] || tag=$(fm_backend_hometag)
+  printf '%s' "$tag"
+}
+
 # fm_backend_hc_endpoint_state: classify <target> against a fresh `hc get`.
 # Prints exactly one of: ready, finished, absent, foreign, unreadable. A
 # terminal is `foreign` when [expected-label] is given and its labels do not
@@ -312,7 +326,7 @@ fm_backend_hc_endpoint_state() {  # <target> [expected-label]
   rc=$?
   if [ "$rc" -eq 3 ]; then printf 'absent'; return 0; fi
   [ "$rc" -eq 0 ] || { printf 'unreadable'; return 0; }
-  tag=$(fm_backend_hometag)
+  tag=$(fm_backend_hc_expected_home_tag "$target")
   case "$expected$tag" in
     *[!A-Za-z0-9_*-]*)
       fields=$(printf '%s' "$json" | jq -r '[.state // "", .labels["firstmate.task"] // "", .labels["firstmate.home"] // ""] | @tsv' 2>/dev/null) || {
