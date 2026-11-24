@@ -460,7 +460,7 @@ fleet_ledger_append() { # <status-file>
 
 # The host's status is mirrored through the same de-duplicating ingest a
 # remote secondmate uses. Returns 0 applied, 3 continuity broken (escalated).
-apply_delta() { # <id> <result> <seq>
+apply_delta() { # <id> <result>
   local id=$1 result=$2 status from to to_hash payload_hash bytes reason tmp payload normalized status_file source_record
   local appended=0 count line
   status=$(result_value "$result" '.status')
@@ -538,7 +538,7 @@ cmd_ingest() { # <id> <result> <seq>
   read_record "$id"
   read_cursor "$id"
   case "$class" in
-    delta|continuity-broken) apply_delta "$id" "$result" "$seq" || rc=$? ;;
+    delta|continuity-broken) apply_delta "$id" "$result" || rc=$? ;;
   esac
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then return "$rc"; fi
   if [ "$rc" -eq 0 ]; then
