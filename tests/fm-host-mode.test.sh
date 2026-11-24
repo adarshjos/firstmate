@@ -133,8 +133,13 @@ test_host_spawn_runs_without_tasks_axi_or_dispatch() {
   local out rc=0
   world host-spawn host
   command -v tasks-axi >/dev/null 2>&1 && ln -s /usr/bin/false "$W_FAKEBIN/tasks-axi"
+  printf '#!/bin/sh\necho called >> "%s/quota-axi.log"\nexit 1\n' "$W_DIR" > "$W_FAKEBIN/quota-axi"
+  chmod +x "$W_FAKEBIN/quota-axi"
   out=$(spawn_scout) || rc=$?
   expect_code 0 "$rc" "a host-mode spawn must succeed with no backlog row and no dispatch record"$'\n'"$out"
+  assert_absent "$W_DIR/quota-axi.log" "a host-mode spawn must not call quota-axi"
+  [ -z "$(find "$W_HOME/state" -maxdepth 1 -iname '*session*lock*' 2>/dev/null)" ] \
+    || fail "a host-mode spawn must not take the session lock"
   assert_contains "$out" "spawned hm1" "host spawn must report the spawn"
   assert_grep 'kind=scout' "$W_HOME/state/hm1.meta" "host spawn must record the task"
   pass "host mode: spawn skips the backlog gate and dispatch resolution"
