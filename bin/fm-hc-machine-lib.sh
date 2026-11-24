@@ -61,6 +61,13 @@ fm_hcm_project_atom_ok() {  # <value>
   esac
 }
 
+fm_hcm_terminal_ok() {  # <value>: a host-local terminal such as t7
+  case "$1" in
+    t?*) case "${1#t}" in *[!0-9a-z]*) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
+}
+
 fm_hcm_config_file() { printf '%s/config/hc-machines\n' "${FM_HOME:?FM_HOME is not set}"; }
 
 # fm_hcm_entry_field <machine> <key>: the value on the machine's line. Returns
@@ -240,11 +247,7 @@ fm_hcm_record_fields() {  # <session> <machine> <host-terminal> <host-home> <hos
   fm_backend_hc_atom_valid "$session" || { fm_hcm_err "refusing hc session '$session'"; return 1; }
   fm_backend_hc_atom_valid "$machine" || { fm_hcm_err "refusing hc machine name '$machine'"; return 1; }
   fm_backend_hc_atom_valid "$tag" || { fm_hcm_err "refusing host home tag '$tag'"; return 1; }
-  case "$term" in
-    t?*) case "${term#t}" in *[!0-9a-z]*) term='' ;; esac ;;
-    *) term='' ;;
-  esac
-  [ -n "$term" ] || { fm_hcm_err "the host terminal must look like t7, without a machine"; return 1; }
+  fm_hcm_terminal_ok "$term" || { fm_hcm_err "the host terminal must look like t7, without a machine"; return 1; }
   fm_hcm_abs_path_ok "$home" || { fm_hcm_err "the host home '$home' is not an absolute path"; return 1; }
   fm_hcm_abs_path_ok "$wt" || { fm_hcm_err "the host worktree '$wt' is not an absolute path"; return 1; }
   printf 'backend=hc\nhc_session=%s\nhc_terminal=%s/%s\nwindow=%s:%s/%s\nhc_machine=%s\nhost_home=%s\nhost_hometag=%s\nworktree=%s:%s\n' \
@@ -284,11 +287,7 @@ fm_hcm_parse_host_record() {  # stdin: the host task record
       worktree=*) wt=${line#*=} ;;
     esac
   done
-  case "$term" in
-    t?*) case "${term#t}" in *[!0-9a-z]*) term='' ;; esac ;;
-    *) term='' ;;
-  esac
-  [ -n "$term" ] || { fm_hcm_err "the host record has no usable hc_terminal"; return 1; }
+  fm_hcm_terminal_ok "$term" || { fm_hcm_err "the host record has no usable hc_terminal"; return 1; }
   fm_hcm_abs_path_ok "$wt" || { fm_hcm_err "the host record has no usable worktree"; return 1; }
   printf '%s|%s\n' "$term" "$wt"
 }
