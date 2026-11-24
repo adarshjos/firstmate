@@ -198,6 +198,8 @@
 # Projected closes share the presentation-order lock, refuse to close the
 # captain's active tab, and restore the exact response-derived pre-close tab
 # if Herdr's last-pane cleanup focuses an unrelated neighboring workspace.
+# Host mode (.fm-worker-host marker, bin/fm-worker-host.sh): teardown skips the
+# backlog transition and refuses a secondmate record; every landed-work gate stays.
 # Secondmates (kind=secondmate in meta) are retired explicitly. Normal
 # teardown refuses while their home has in-flight crewmate meta files; --force
 # is the approved discard path that prevalidates child removal targets, locks each
@@ -779,6 +781,14 @@ fm_backlog_record_present "$META" "task record" "$STATE" || {
 }
 TEARDOWN_META_KIND=$(fm_meta_get "$META" kind)
 [ -n "$TEARDOWN_META_KIND" ] || TEARDOWN_META_KIND=ship
+TEARDOWN_HOST_MODE=0
+if fm_host_mode_active "$FM_HOME"; then
+  TEARDOWN_HOST_MODE=1
+  [ "$TEARDOWN_META_KIND" != secondmate ] || {
+    echo "REFUSED: this home is a worker host (.fm-worker-host); it holds no secondmate" >&2
+    exit 1
+  }
+fi
 # Retiring a persistent secondmate is main's alone in both postures; the kind
 # is read under the metadata lock (role partition: bin/fm-lease-lib.sh).
 [ "$TEARDOWN_META_KIND" != secondmate ] || fm_lease_forbid_branch "secondmate retirement (fm-teardown)"
@@ -829,11 +839,11 @@ case "$TEARDOWN_WINDOW_COUNT:$(fm_meta_get "$META" window)" in
     ;;
 esac
 if [ "$TEARDOWN_CLEANUP_RECOVERY" != orca ]; then
-  if fm_backlog_transition_applies "$CONFIG" "$DATA" "$TEARDOWN_META_KIND"; then
+  if [ "$TEARDOWN_HOST_MODE" -eq 0 ] && fm_backlog_transition_applies "$CONFIG" "$DATA" "$TEARDOWN_META_KIND"; then
     TEARDOWN_BACKLOG_APPLIES=1
   else
     TEARDOWN_BACKLOG_GATE_STATUS=$?
-    if [ "$TEARDOWN_BACKLOG_GATE_STATUS" -eq 2 ]; then
+    if [ "$TEARDOWN_HOST_MODE" -eq 0 ] && [ "$TEARDOWN_BACKLOG_GATE_STATUS" -eq 2 ]; then
       echo "error: task $ID cannot be torn down because its backlog data directory is inaccessible: $DATA ($FM_BACKLOG_TRANSITION_ERROR)" >&2
       exit 1
     fi
@@ -1985,6 +1995,7 @@ backlog_refresh_reminder() {
   local backlog_display root backend=markdown
   [ "$KIND" = secondmate ] && return 0
   [ "$CLEANUP_RECOVERY" = orca ] && return 0
+  [ "$TEARDOWN_HOST_MODE" = 1 ] && return 0
   if root=$(fm_backlog_root "$DATA"); then
     backend=$(fm_tasks_axi_backend "$root") || return 2
   fi

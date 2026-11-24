@@ -771,6 +771,10 @@
 # keeps no data/backlog.md. A configured non-markdown adapter remains
 # active without a markdown file; any active automatic backend without
 # compatible tasks-axi refuses before creating lifecycle state.
+# Host mode: a home with the .fm-worker-host marker (bin/fm-worker-host.sh) is a
+#   worker host. Its spawn skips the backlog transition gate and dispatch
+#   resolution (the parent home owns both), refuses --secondmate, and honors the
+#   parent's FM_HC_SPACE through the hc adapter. Without the marker nothing changes.
 # On success prints: spawned <id> harness=<name> kind=<ship|scout|secondmate> [mode=<mode> yolo=<on|off>] window=<backend-target> worktree=<path>
 # A ship task records the explicit mode/yolo it was passed; a secondmate spawn records
 # mode=secondmate, yolo=off, home=, and projects=; a scout records neither, and both the
@@ -1300,6 +1304,15 @@ fi
   echo "error: --account requires a non-empty value" >&2
   exit 1
 }
+HOST_MODE=0
+if fm_host_mode_active "$FM_HOME"; then
+  HOST_MODE=1
+  [ "$KIND" != secondmate ] || {
+    echo "error: this home is a worker host (.fm-worker-host); it never runs a secondmate" >&2
+    exit 1
+  }
+fi
+
 # A secondmate, local or remote, launches on its own per-mate pin, so --account
 # is refused here, before the remote route could ignore it.
 [ "$ACCOUNT_SET" -eq 0 ] || [ "$KIND" != secondmate ] || {
@@ -3357,7 +3370,7 @@ launch_matches_profile() {
     && { [ -z "$3" ] || [ "${EFFORT:-}" = "$3" ]; }
 }
 # --role names the policy profile, so the role check below replaces the dispatch record.
-if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -z "$STAGE_ROLE" ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
+if [ "$HOST_MODE" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -z "$STAGE_ROLE" ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
   if [ ! -e "$DISPATCH_RECORD" ]; then
     echo "error: config/crew-dispatch.json is active and task $ID has no recorded dispatch resolution; run bin/fm-dispatch-resolve.sh $DATA/$ID/brief.md --project <name> first" >&2
     exit 1
@@ -5056,7 +5069,7 @@ herdr_projection_existing_meta_allows_flat() { # <meta>
 # a live pane. The authoritative mutation still runs under the meta lock below.
 BACKLOG_TRANSITION=0
 BACKLOG_ROW_STATE=
-if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
+if [ "$HOST_MODE" -eq 0 ] && fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
   BACKLOG_TRANSITION=1
   if fm_backlog_row_probe "$DATA" "$ID"; then
     BACKLOG_ROW_STATE=$FM_BACKLOG_ROW_STATE
@@ -5079,7 +5092,7 @@ if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
   fi
 else
   BACKLOG_GATE_STATUS=$?
-  if [ "$BACKLOG_GATE_STATUS" -eq 2 ]; then
+  if [ "$HOST_MODE" -eq 0 ] && [ "$BACKLOG_GATE_STATUS" -eq 2 ]; then
     echo "error: task $ID cannot be dispatched because its backlog data directory is inaccessible: $DATA ($FM_BACKLOG_TRANSITION_ERROR)" >&2
     exit 1
   fi
