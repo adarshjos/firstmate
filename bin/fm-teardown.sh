@@ -1455,7 +1455,7 @@ remove_pr_poll_artifacts() {
 # this teardown's refusal. Only the Mac's records are cleaned here, and only
 # after the host confirmed its cleanup. Returns 3 for any other record.
 machine_task_teardown() {
-  local row machine host_home host_wt session hsession cfg_home kind out attest keys
+  local row machine host_home host_wt session hsession cfg_home kind out keys
   local host_rc=0 lost=0 marker gen busy_gen window pr mode rel
   local -a args done_args=()
   [ -n "$(fm_meta_get "$META" hc_machine)" ] || return 3
@@ -1490,8 +1490,7 @@ EOF_ROW
           return 1
         }
         if [ "$(fm_meta_get "$META" decisions_reviewed)" != 1 ]; then
-          if attest=$(fm_hcm_file_read "$session" "$machine" "$host_home/state/$ID.meta" 2>/dev/null | fm_hcm_attestation_parse); then
-            keys=$attest
+          if keys=$(fm_hcm_file_read "$session" "$machine" "$host_home/state/$ID.meta" 2>/dev/null | fm_hcm_attestation_parse); then
             [ -z "$keys" ] || {
               echo "REFUSED: the host's completion attestation for $ID names held tasks in decision_keys ($keys), which the Mac cannot verify; hold them on the Mac and attest with bin/fm-captain-hold.sh complete" >&2
               return 1
