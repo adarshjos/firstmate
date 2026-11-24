@@ -39,6 +39,7 @@ case "${1:-}" in
     if [ "${2:-}" = write ]; then
       path=${!#}
       [ ! -f "$D/write.exit" ] || { cat >/dev/null; exit "$(cat "$D/write.exit")"; }
+      case "$path" in *"${FAKE_HC_WRITE_FAIL_PATH:-@@none@@}"*) cat >/dev/null; exit 1 ;; esac
       mkdir -p "$(dirname "$path")"
       cat > "$path"
     fi
@@ -103,7 +104,7 @@ SH
 set -eu
 [ -f "$FM_HOME/.fm-worker-host" ] || { echo "no worker-host marker" >&2; exit 1; }
 printf '%s\n' "$*" >> "$FM_HOME/spawn.args"
-printf 'HC_SESSION=%s FM_HC_SPACE=%s\n' "${HC_SESSION:-}" "${FM_HC_SPACE:-}" >> "$FM_HOME/spawn.env"
+printf 'HC_SESSION=%s FM_HC_SPACE=%s FM_WORKER_GH_TOKEN_FILE=%s\n' "${HC_SESSION:-}" "${FM_HC_SPACE:-}" "${FM_WORKER_GH_TOKEN_FILE:-}" >> "$FM_HOME/spawn.env"
 [ -z "${STUB_SPAWN_FAIL:-}" ] || { echo "stub spawn failed" >&2; exit 1; }
 id=$1
 [ -s "$FM_HOME/data/$id/brief.md" ] || { echo "no brief on the host" >&2; exit 1; }
@@ -145,8 +146,9 @@ world() {
   git clone -q --bare "$W_PROJ" "$W_DIR/origin.git"
   fm_git_init_commit "$W_CODE"
   make_fake_hc "$W_FB"
-  printf '#!/bin/sh\nexit 1\n' > "$W_FB/gh"
+  printf '#!/bin/sh\necho called >> "%s/gh.log"\nexit 1\n' "$W_DIR" > "$W_FB/gh"
   chmod +x "$W_FB/gh"
+  mkdir -p "$W_DIR/shm"
   make_host "$W_HOST" "$W_CODE"
   mkdir -p "$W_DIR/hc" "$W_HOME/user-home/.claude"
   : > "$W_DIR/hc/log"
@@ -174,6 +176,7 @@ EOF
 run_spawn() {  # <extra env words...> -- <spawn args...>
   FAKE_HC_DIR="$W_DIR/hc" FAKE_HC_ORIGIN="$ORIGIN" FM_HC_BIN="$W_FB/hc" HC_SESSION=fmtest \
     FM_HCM_CODE_ROOT="$W_CODE" FM_WORKER_HOST_CODE_ROOT="$W_HOST/code" \
+    FM_WORKER_HOST_TOKEN_ROOT="$W_DIR/shm" FM_WORKER_HOST_TOKEN_FSTYPE="${TEST_FSTYPE:-tmpfs}" \
     fm_test_run_spawn "$W_HOME" "$W_DIR/pane" "$W_FB" "$@"
 }
 
@@ -515,6 +518,126 @@ test_failed_commit_discards_a_scratch_scout_but_keeps_a_reported_one() {
   pass "machine spawn: a failed commit discards a scratch scout and keeps a reported one"
 }
 
+FAKE_TOKEN=ghp_FAKEdistinctive0123456789abcdef
+
+fake_gh_logged_in() {
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\necho "$*" >> "%s/gh.log"\n[ "$1 $2" = "auth token" ] && { echo %s; exit 0; }\nexit 1\n' "$W_DIR" "$FAKE_TOKEN" > "$W_FB/gh"
+  chmod +x "$W_FB/gh"
+}
+
+token_mode() { if stat -c '%a' "$1" >/dev/null 2>&1; then stat -c '%a' "$1"; else stat -f '%Lp' "$1"; fi; }
+
+test_token_goes_to_a_private_memory_file_and_nowhere_else() {
+  local out rc=0 leaks l_brief l_prep l_write l_verify l_spawn
+  world token
+  brief mt1
+  fake_gh_logged_in
+  out=$(run_scout mt1) || rc=$?
+  expect_code 0 "$rc" "a token spawn must succeed"$'\n'"$out"
+  assert_equals "$FAKE_TOKEN" "$(cat "$W_DIR/shm/fm-mt1/gh-token")" "the token is in the host file"
+  assert_equals 600 "$(token_mode "$W_DIR/shm/fm-mt1/gh-token")" "the token file is 0600"
+  assert_equals 700 "$(token_mode "$W_DIR/shm/fm-mt1")" "the token directory is 0700"
+  assert_contains "$(cat "$W_HOST/spawn.env")" "FM_WORKER_GH_TOKEN_FILE=$W_DIR/shm/fm-mt1/gh-token" "the host spawn is told the token path"
+  leaks=$(grep -rl --exclude=gh -- "$FAKE_TOKEN" "$W_DIR" 2>/dev/null || true)
+  assert_equals "$W_DIR/shm/fm-mt1/gh-token" "$leaks" "only the memory file may hold the token (command arguments, logs, records, status, output)"
+  assert_not_contains "$out" "$FAKE_TOKEN" "the spawn output never shows the token"
+  assert_not_contains "$out" "no GitHub token" "a spawn with a token does not warn about a missing one"
+
+  l_brief=$(grep -n "$W_HOST/data/mt1/brief.md" "$W_DIR/hc/log" | head -1 | cut -d: -f1)
+  l_prep=$(grep -n $'\x1fgh-token-prepare\x1f' "$W_DIR/hc/log" | head -1 | cut -d: -f1)
+  l_write=$(grep -n $'\x1ffile\x1fwrite\x1f' "$W_DIR/hc/log" | grep "fm-mt1/gh-token" | head -1 | cut -d: -f1)
+  l_verify=$(grep -n $'\x1fgh-token-verify\x1f' "$W_DIR/hc/log" | head -1 | cut -d: -f1)
+  l_spawn=$(grep -n 'bin/fm-spawn.sh' "$W_DIR/hc/log" | head -1 | cut -d: -f1)
+  for v in "$l_brief" "$l_prep" "$l_write" "$l_verify" "$l_spawn"; do
+    [ -n "$v" ] || fail "a token step is missing from the call log"$'\n'"$(cat "$W_DIR/hc/log")"
+  done
+  { [ "$l_brief" -lt "$l_prep" ] && [ "$l_prep" -lt "$l_write" ] && [ "$l_write" -lt "$l_verify" ] && [ "$l_verify" -lt "$l_spawn" ]; } \
+    || fail "token steps ran out of order: $l_brief $l_prep $l_write $l_verify $l_spawn"
+  pass "machine spawn: the token lands in a 0600 memory file before the host spawn and appears nowhere else"
+}
+
+test_no_gh_login_spawns_without_a_token_and_says_so() {
+  local out rc=0
+  world notoken
+  brief mt1
+  out=$(run_scout mt1) || rc=$?
+  expect_code 0 "$rc" "a spawn without a gh login must still succeed"$'\n'"$out"
+  assert_contains "$out" "git pushes and pull requests on agent-host will fail" "the missing token is stated plainly"
+  assert_absent "$W_DIR/shm/fm-mt1" "no token directory without a token"
+  assert_not_contains "$(cat "$W_HOST/spawn.env")" "gh-token" "the host spawn gets no token path"
+  assert_not_contains "$(cat "$W_DIR/hc/log")" "gh-token-prepare" "the host is not asked to prepare a token file"
+  pass "machine spawn: with no gh login the spawn proceeds and warns that pushes will fail"
+}
+
+test_the_config_switch_turns_injection_off() {
+  local out rc=0
+  world tokenoff
+  brief mt1
+  fake_gh_logged_in
+  printf 'machine=agent-host projects=bqproxyserv,cloudprovisionservice host_home=%s host_session=fm-worker gh_token=off\n' \
+    "$W_HOST" > "$W_HOME/config/hc-machines"
+  out=$(run_scout mt1) || rc=$?
+  expect_code 0 "$rc" "a spawn with injection off must succeed"$'\n'"$out"
+  ! grep -q "auth token" "$W_DIR/gh.log" 2>/dev/null || fail "gh is never asked for a token when injection is off"
+  assert_absent "$W_DIR/shm/fm-mt1" "no token directory when injection is off"
+  assert_not_contains "$out" "no GitHub token" "turning injection off is not a warning"
+  assert_equals "" "$(grep -rl --exclude=gh -- "$FAKE_TOKEN" "$W_DIR" 2>/dev/null || true)" "the token appears nowhere"
+  pass "machine spawn: gh_token=off skips the token entirely"
+}
+
+test_disk_backed_storage_refuses_the_spawn() {
+  local out rc=0
+  world tokendisk
+  brief mt1
+  fake_gh_logged_in
+  out=$(TEST_FSTYPE=ext4 run_scout mt1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a disk-backed token root must refuse the spawn"$'\n'"$out"
+  assert_contains "$out" "not memory-backed" "the host's reason is shown"
+  assert_contains "$out" "gh_token=off" "the way out is named"
+  assert_absent "$W_HOST/spawn.args" "the host never spawned"
+  assert_absent "$W_DIR/shm/fm-mt1" "nothing was created"
+  assert_absent "$W_HOME/state/mt1.meta" "no record"
+  assert_equals "" "$(grep -rl --exclude=gh -- "$FAKE_TOKEN" "$W_DIR" 2>/dev/null || true)" "the token never reached storage"
+  pass "machine spawn: a root that is not tmpfs refuses the spawn before the token is written"
+}
+
+test_a_disallowed_project_never_reads_the_token() {
+  world tokenallow
+  brief mt1
+  fake_gh_logged_in
+  fm_git_init_commit "$W_HOME/projects/vision-hq"
+  git -C "$W_HOME/projects/vision-hq" remote add origin https://github.com/OnePayPal/vision-hq.git
+  refuse_case not-allowed "not allowed on hc machine" mt1 "$W_HOME/projects/vision-hq" --scout --harness claude --machine agent-host
+  ! grep -q "auth token" "$W_DIR/gh.log" 2>/dev/null || fail "the allow-list refusal comes before the token is read"
+  pass "machine spawn: the allow-list check runs before the token is read"
+}
+
+test_a_failed_host_spawn_removes_the_token_file() {
+  local out rc=0
+  world tokenfail
+  brief mt1
+  fake_gh_logged_in
+  out=$(STUB_SPAWN_FAIL=1 run_scout mt1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a failed host spawn must fail the spawn"
+  assert_absent "$W_DIR/shm/fm-mt1" "a failed spawn leaves no token behind"
+  assert_not_contains "$out" "$FAKE_TOKEN" "the failure output never shows the token"
+  pass "machine spawn: a failed host spawn deletes the token file"
+}
+
+test_a_failed_token_write_refuses_and_cleans_up() {
+  local out rc=0
+  world tokenwrite
+  brief mt1
+  fake_gh_logged_in
+  out=$(FAKE_HC_WRITE_FAIL_PATH=gh-token run_scout mt1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a failed token write must refuse the spawn"$'\n'"$out"
+  assert_contains "$out" "could not write the GitHub token" "the failed write is named"
+  assert_absent "$W_DIR/shm/fm-mt1" "the half-made token directory is removed"
+  assert_absent "$W_HOST/spawn.args" "the host never spawned"
+  pass "machine spawn: a failed token write refuses the spawn and removes the directory"
+}
+
 fm_test_run \
   test_scout_spawn_end_to_end \
   test_ship_spawn_passes_delivery_flags \
@@ -532,4 +655,11 @@ fm_test_run \
   test_missing_backlog_item_refuses_before_the_host \
   test_failed_commit_removes_the_record_and_cleans_the_host \
   test_failed_cleanup_is_reported_and_never_forced_for_a_ship \
-  test_failed_commit_discards_a_scratch_scout_but_keeps_a_reported_one
+  test_failed_commit_discards_a_scratch_scout_but_keeps_a_reported_one \
+  test_token_goes_to_a_private_memory_file_and_nowhere_else \
+  test_no_gh_login_spawns_without_a_token_and_says_so \
+  test_the_config_switch_turns_injection_off \
+  test_disk_backed_storage_refuses_the_spawn \
+  test_a_disallowed_project_never_reads_the_token \
+  test_a_failed_host_spawn_removes_the_token_file \
+  test_a_failed_token_write_refuses_and_cleans_up

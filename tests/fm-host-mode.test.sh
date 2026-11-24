@@ -142,6 +142,7 @@ test_host_spawn_runs_without_tasks_axi_or_dispatch() {
     || fail "a host-mode spawn must not take the session lock"
   assert_contains "$out" "spawned hm1" "host spawn must report the spawn"
   assert_grep 'kind=scout' "$W_HOME/state/hm1.meta" "host spawn must record the task"
+  assert_no_grep 'GH_TOKEN' "$W_DIR/launch.log" "a spawn without a token file must not touch GH_TOKEN"
   pass "host mode: spawn skips the backlog gate and dispatch resolution"
 }
 
@@ -207,9 +208,68 @@ test_host_spawn_accepts_parent_hc_space() {
   pass "host mode: spawn on hc carries the parent's FM_HC_SPACE"
 }
 
+FAKE_TOKEN=ghp_FAKEdistinctive0123456789abcdef
+
+make_token_file() {  # <root> <id>
+  mkdir -p "$1/fm-$2"
+  chmod 700 "$1/fm-$2"
+  (umask 077 && printf '%s\n' "$FAKE_TOKEN" > "$1/fm-$2/gh-token")
+}
+
+test_host_spawn_reads_the_token_file_at_launch_only() {
+  local out rc=0 helper
+  world host-token host
+  make_token_file "$W_DIR/shm" hm1
+  out=$(FM_WORKER_GH_TOKEN_FILE="$W_DIR/shm/fm-hm1/gh-token" spawn_scout) || rc=$?
+  expect_code 0 "$rc" "a host spawn with a token file must succeed"$'\n'"$out"
+  assert_grep "GH_TOKEN=\$(command cat '$W_DIR/shm/fm-hm1/gh-token')" "$W_DIR/launch.log" "the launch reads the token file into GH_TOKEN"
+  assert_no_grep "$FAKE_TOKEN" "$W_DIR/launch.log" "the launch never carries the token text"
+  assert_equals "" "$(grep -rl -- "$FAKE_TOKEN" "$W_HOME" "$W_DIR/pane.log" 2>/dev/null || true)" "no host record holds the token"
+  helper=$(git -C "$W_WT" config --worktree --get credential.https://github.com.helper)
+  assert_equals '!gh auth git-credential' "$helper" "git in the worker copy uses gh as its credential helper"
+  [ -z "$(git -C "$W_PROJ" config --local --get credential.https://github.com.helper 2>/dev/null || true)" ] \
+    || fail "the helper must be a per-worktree setting, not a repository-wide one"
+  [ -z "$(HOME="$W_DIR/user-home" git config --global --get credential.https://github.com.helper 2>/dev/null || true)" ] \
+    || fail "the global git config must stay untouched"
+  pass "host mode: the launch reads GH_TOKEN from the memory file and gh serves git for that worktree only"
+}
+
+test_host_spawn_refuses_a_bad_token_file() {
+  local out rc=0
+  world host-token-bad host
+  out=$(FM_WORKER_GH_TOKEN_FILE="$W_DIR/elsewhere/gh-token" spawn_scout) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a token path outside fm-<id>/gh-token must be refused"$'\n'"$out"
+  assert_contains "$out" "refusing token file" "the refusal names the path rule"
+  rc=0
+  world host-token-gone host
+  out=$(FM_WORKER_GH_TOKEN_FILE="$W_DIR/shm/fm-hm1/gh-token" spawn_scout) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a missing token file must be refused"$'\n'"$out"
+  assert_contains "$out" "missing or empty" "the missing file is named"
+  pass "host mode: a token file with the wrong path, or no content, is refused"
+}
+
+test_host_teardown_removes_the_token_directory() {
+  local out rc=0
+  world host-token-td host
+  make_token_file "$W_DIR/shm" hm1
+  out=$(FM_WORKER_GH_TOKEN_FILE="$W_DIR/shm/fm-hm1/gh-token" spawn_scout) || fail "host spawn failed: $out"
+  printf '# report\n' > "$W_HOME/data/hm1/report.md"
+  FM_ROOT_OVERRIDE='' FM_HOME="$W_HOME" "$ROOT/bin/fm-captain-hold.sh" complete hm1 --none >/dev/null 2>&1 \
+    || fail "captain-hold completion for the scout failed"
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$W_HOME" FM_WORKER_HOST_TOKEN_ROOT="$W_DIR/shm" PATH="$W_FAKEBIN:$PATH" \
+    "$ROOT/bin/fm-teardown.sh" hm1 2>&1) || rc=$?
+  expect_code 0 "$rc" "host teardown must finish"$'\n'"$out"
+  assert_absent "$W_DIR/shm/fm-hm1" "teardown removes the token directory"
+  assert_not_contains "$out" "warning: could not clear the GitHub token" "a clean removal is silent"
+  pass "host mode: teardown deletes the task's token directory"
+}
+
 fm_test_run \
   test_host_spawn_runs_without_tasks_axi_or_dispatch \
   test_normal_spawn_is_unchanged \
   test_host_spawn_refuses_secondmate \
   test_host_teardown_skips_backlog_and_refuses_secondmate \
-  test_host_spawn_accepts_parent_hc_space
+  test_host_spawn_accepts_parent_hc_space \
+  test_host_spawn_reads_the_token_file_at_launch_only \
+  test_host_spawn_refuses_a_bad_token_file \
+  test_host_teardown_removes_the_token_directory

@@ -1836,7 +1836,7 @@ spawn_remote_secondmate() {
 # rolls back a record whose backlog commit is still pending.
 spawn_machine_task() {
   local machine=$MACHINE_ARG session hsession host_home project origin space code
-  local host_out host_meta host_row term wt host_branch host_tag label_json brief_mode
+  local host_out host_meta host_row term wt host_branch host_tag label_json brief_mode token_rc
   local -a host_args
   # shellcheck source=bin/fm-hc-machine-lib.sh
   . "$SCRIPT_DIR/fm-hc-machine-lib.sh"
@@ -1914,6 +1914,10 @@ spawn_machine_task() {
   SPAWN_TASK_LOCK_HELD=1
   code=${FM_HCM_CODE_ROOT:-$FM_ROOT}
   fm_hcm_stage "$session" "$machine" "$host_home" "$code" "$project" "$origin" "$FM_HOME" "$ID" "$BRIEF" || exit 1
+  FM_HCM_GH_TOKEN_FILE=
+  token_rc=0
+  fm_hcm_gh_token_inject "$session" "$machine" "$host_home" "$ID" || token_rc=$?
+  case "$token_rc" in 0 | 3 | 4) ;; *) exit 1 ;; esac
   space="fm-$(fm_backend_hometag)"
   host_args=("$ID" "$host_home/projects/$project")
   if [ "$KIND" = scout ]; then
@@ -1928,6 +1932,7 @@ spawn_machine_task() {
   host_args+=(--dispatch-override "${DISPATCH_OVERRIDE:-resolved by parent home}")
   spawn_machine_cleanup_host() {  # <why>
     local cleanup_out has_report=0
+    [ -z "$FM_HCM_GH_TOKEN_FILE" ] || fm_hcm_gh_token_clear "$session" "$machine" "$host_home" "$ID" || true
     if cleanup_out=$(fm_hcm_host_teardown "$session" "$machine" "$host_home" "$hsession" "$ID" 2>&1); then
       echo "error: $1; the host task for $ID on '$machine' was cleaned up" >&2
       return 0
@@ -7672,6 +7677,27 @@ elif [ "$KEEP_AI_TRAILERS" = 0 ]; then
   GIT_HOOKS_INSTALLED=1
 fi
 
+# A machine spawn hands the host a memory-only token file
+# (FM_WORKER_GH_TOKEN_FILE, bin/fm-hc-machine-lib.sh). The launch reads it into
+# GH_TOKEN, and gh answers git's credential requests for this worktree only.
+GH_TOKEN_FILE=
+if [ "$HOST_MODE" -eq 1 ] && [ -n "${FM_WORKER_GH_TOKEN_FILE:-}" ]; then
+  case "$FM_WORKER_GH_TOKEN_FILE" in
+    /*/fm-"$ID"/gh-token) ;;
+    *) echo "error: refusing token file '$FM_WORKER_GH_TOKEN_FILE' for task $ID" >&2; exit 1 ;;
+  esac
+  if [ -L "$FM_WORKER_GH_TOKEN_FILE" ] || [ ! -s "$FM_WORKER_GH_TOKEN_FILE" ]; then
+    echo "error: the GitHub token file for $ID is missing or empty" >&2
+    exit 1
+  fi
+  if ! { git -C "$WT" config extensions.worktreeConfig true &&
+    git -C "$WT" config --worktree credential.https://github.com.helper '!gh auth git-credential'; }; then
+    echo "error: could not set the GitHub credential helper for $ID's worktree" >&2
+    exit 1
+  fi
+  GH_TOKEN_FILE=$FM_WORKER_GH_TOKEN_FILE
+fi
+
 # Delivery posture recorded in meta so fm-teardown's safety check and the
 # validate/merge stages can branch on it. A ship task carries the explicit
 # per-task decision validated above; a secondmate's posture is fixed; a scout
@@ -8171,6 +8197,9 @@ if [ "$KIND" = secondmate ]; then
 else
   # A ship or scout works for the active home itself.
   LAUNCH="export FM_HOME=$(shell_quote "$FM_HOME"); $LAUNCH"
+  if [ -n "$GH_TOKEN_FILE" ]; then
+    LAUNCH="GH_TOKEN=\$(command cat $(shell_quote "$GH_TOKEN_FILE")) && export GH_TOKEN || { echo 'error: cannot read the GitHub token file; refusing worker launch' >&2; return 1 2>/dev/null || exit 1; }; $LAUNCH"
+  fi
 fi
 # Implement the launch-delivery contract in this script's header. The full
 # home-identity hash isolates equal task ids across homes, and the spawn token in

@@ -4528,6 +4528,12 @@ LAUNCH_HOME_TOKEN=$(teardown_launch_home_token "$FM_HOME") || LAUNCH_HOME_TOKEN=
 if [ -n "$LAUNCH_HOME_TOKEN" ]; then
   rm -rf "/tmp/fm-$ID+$LAUNCH_HOME_TOKEN"
 fi
+# A machine task's GitHub token lives in memory-only host storage
+# (bin/fm-worker-host.sh gh-token-*); it goes with the task on every path that reaches cleanup.
+if [ "$TEARDOWN_HOST_MODE" -eq 1 ]; then
+  FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-worker-host.sh" gh-token-clear "$ID" >/dev/null 2>&1 \
+    || echo "warning: could not clear the GitHub token directory for $ID; it clears on reboot or after a day" >&2
+fi
 remove_pr_poll_artifacts "$STATE" "$ID" || exit 1
 retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 # Opt-in fleet activity ledger (docs/fleet-ledger.md), before the status log is

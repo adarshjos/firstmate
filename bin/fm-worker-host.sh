@@ -10,6 +10,9 @@
 #   fm-worker-host.sh ensure-project <name> <origin>
 #   fm-worker-host.sh inbox-put <task-id> <record-name>      (body on stdin)
 #   fm-worker-host.sh wait <task-id> <offset> <prefix-sha256> <seconds> [snapshot-sha]
+#   fm-worker-host.sh gh-token-prepare <task-id>
+#   fm-worker-host.sh gh-token-verify <task-id>
+#   fm-worker-host.sh gh-token-clear <task-id>
 #
 # setup writes the marker (machine=, parent_tag=), pins config/backend=hc,
 # turns the backlog gate off (config/backlog-backend=manual), and seeds a
@@ -44,6 +47,16 @@
 # caller can check payload_sha256 against the exact bytes.
 #
 # FM_WORKER_HOST_POLL_SECONDS (default 0.5) sets the sampling interval.
+#
+# gh-token-* keep one task's GitHub token in memory only. prepare refuses a
+# root that is not a writable tmpfs, removes fm-*/gh-token directories older
+# than a day, makes <root>/fm-<id> (0700) with an empty 0600 gh-token, and
+# prints path=<file>. The parent then writes the token into that file. verify
+# checks the modes, the owner and that the file is not empty, and never prints
+# the content. clear removes the directory. fm-teardown.sh also clears it.
+# FM_WORKER_HOST_TOKEN_ROOT (default /dev/shm) moves the root,
+# FM_WORKER_HOST_TOKEN_MAX_MIN (default 1440) sets the sweep age, and
+# FM_WORKER_HOST_TOKEN_FSTYPE overrides the detected filesystem type (tests).
 set -eu
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -233,8 +246,77 @@ cmd_inbox_put() {
   printf '%s\n' "$host"
 }
 
+file_mode() { # <path> -> octal permission bits
+  if stat -c '%a' "$1" >/dev/null 2>&1; then stat -c '%a' "$1"; else stat -f '%Lp' "$1"; fi
+}
+
 file_mtime() { # <file> -> epoch seconds
   if stat -c '%Y' "$1" >/dev/null 2>&1; then stat -c '%Y' "$1"; else stat -f '%m' "$1"; fi
+}
+
+gh_token_root() { printf '%s\n' "${FM_WORKER_HOST_TOKEN_ROOT:-/dev/shm}"; }
+
+gh_token_fstype() { # <dir>
+  if [ -n "${FM_WORKER_HOST_TOKEN_FSTYPE:-}" ]; then
+    printf '%s\n' "$FM_WORKER_HOST_TOKEN_FSTYPE"
+  elif stat -f -c '%T' "$1" >/dev/null 2>&1; then
+    stat -f -c '%T' "$1"
+  else
+    df -P -T "$1" 2>/dev/null | awk 'NR == 2 {print $2}'
+  fi
+}
+
+gh_token_sweep() { # <root>
+  local root=$1 max=${FM_WORKER_HOST_TOKEN_MAX_MIN:-1440} now d base
+  case "$max" in ''|*[!0-9]*) die "FM_WORKER_HOST_TOKEN_MAX_MIN must be a number of minutes" ;; esac
+  now=$(date +%s)
+  for d in "$root"/fm-*; do
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/gh-token" ] || continue
+    base=${d##*/fm-}
+    valid_task_id "$base" || continue
+    [ $(( $(file_mtime "$d") + max * 60 )) -le "$now" ] || continue
+    rm -rf -- "$d"
+  done
+}
+
+cmd_gh_token_prepare() {
+  local id=${1:-} root dir fs
+  [ "$#" -eq 1 ] || die "usage: gh-token-prepare <task-id>"
+  valid_task_id "$id" || die "gh-token-prepare: bad task id"
+  root=$(gh_token_root)
+  [ -d "$root" ] && [ -w "$root" ] || die "gh-token-prepare: $root is not a writable directory"
+  fs=$(gh_token_fstype "$root")
+  case "$fs" in
+    tmpfs|ramfs) ;;
+    *) die "gh-token-prepare: $root is not memory-backed (filesystem '${fs:-unknown}'); the token would reach disk" ;;
+  esac
+  gh_token_sweep "$root"
+  dir="$root/fm-$id"
+  [ ! -L "$dir" ] || die "gh-token-prepare: $dir is a symlink"
+  (umask 077 && mkdir -p -- "$dir" && chmod 700 "$dir" && [ ! -L "$dir/gh-token" ] && : > "$dir/gh-token" && chmod 600 "$dir/gh-token") \
+    || die "gh-token-prepare: could not create $dir"
+  printf 'path=%s/gh-token\n' "$dir"
+}
+
+cmd_gh_token_verify() {
+  local id=${1:-} dir file
+  [ "$#" -eq 1 ] || die "usage: gh-token-verify <task-id>"
+  valid_task_id "$id" || die "gh-token-verify: bad task id"
+  dir="$(gh_token_root)/fm-$id"
+  file="$dir/gh-token"
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$file" ] && [ ! -L "$file" ] || die "gh-token-verify: no token file for $id"
+  [ -O "$dir" ] && [ -O "$file" ] || die "gh-token-verify: the token file is not owned by this user"
+  [ "$(file_mode "$dir")" = 700 ] || die "gh-token-verify: the directory mode is not 700"
+  [ "$(file_mode "$file")" = 600 ] || die "gh-token-verify: the file mode is not 600"
+  [ -s "$file" ] || die "gh-token-verify: the token file is empty"
+  printf 'ok\n'
+}
+
+cmd_gh_token_clear() {
+  local id=${1:-}
+  [ "$#" -eq 1 ] || die "usage: gh-token-clear <task-id>"
+  valid_task_id "$id" || die "gh-token-clear: bad task id"
+  rm -rf -- "$(gh_token_root)/fm-$id"
 }
 
 acknowledged_json() { # <inbox-dir> -> JSON array of parent record names
@@ -338,12 +420,12 @@ cmd_wait() {
   done
 }
 
-[ "$#" -ge 1 ] || { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ "$#" -ge 1 ] || { sed -n '2,/^set -eu/{/^set -eu/!p;}' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 VERB=$1
 shift
 case "$VERB" in
-  -h|--help|help) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-  setup|doctor|sync-code|ensure-project|inbox-put|wait) ;;
+  -h|--help|help) sed -n '2,/^set -eu/{/^set -eu/!p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  setup|doctor|sync-code|ensure-project|inbox-put|wait|gh-token-prepare|gh-token-verify|gh-token-clear) ;;
   *) die "unknown verb: $VERB" ;;
 esac
 HOME_DIR=$(home_dir)
@@ -357,6 +439,9 @@ case "$VERB" in
       ensure-project) cmd_ensure_project "$@" ;;
       inbox-put) cmd_inbox_put "$@" ;;
       wait) cmd_wait "$@" ;;
+      gh-token-prepare) cmd_gh_token_prepare "$@" ;;
+      gh-token-verify) cmd_gh_token_verify "$@" ;;
+      gh-token-clear) cmd_gh_token_clear "$@" ;;
     esac
     ;;
 esac

@@ -29,6 +29,8 @@
 #   fm_hcm_host_teardown <session> <machine> <host-home> <host-session> <id> [--force]
 #   fm_hcm_host_has_report <session> <machine> <host-home> <id>   0 present, 1 absent, 2 unknown
 #   fm_hcm_file_read <session> <machine> <abs path> [max bytes]   bounded body on stdout
+#   fm_hcm_gh_token_inject <session> <machine> <host-home> <id>   0 injected, 3 no token, 4 off, 1 refused
+#   fm_hcm_gh_token_clear <session> <machine> <host-home> <id>
 #   fm_hcm_attestation_parse         (host record on stdin) decision_keys; 1 when not attested
 #   fm_hcm_meta_set <meta> <key> <value>   replace or append one line (caller holds the meta lock)
 #
@@ -41,6 +43,12 @@
 # hc_session, hc_terminal=<machine>/t<n>, window=<session>:<machine>/t<n>,
 # hc_machine, host_home, host_hometag, and worktree=<machine>:<host path>,
 # prefixed so no local code reads it as a Mac path.
+#
+# GitHub token: a machine spawn copies this Mac's `gh auth token` into a
+# memory-only file on the host (bin/fm-worker-host.sh gh-token-*), and the
+# host spawn exports it as GH_TOKEN at launch. The token travels only as stdin
+# of `hc file write`, never in an argument, log or record. Put `gh_token=off`
+# on the machine's line in config/hc-machines to stop the injection.
 #
 # Brief mapping: the Firstmate root maps to the host root where it ends at a
 # path boundary. Any root text left over after mapping (for example
@@ -384,8 +392,10 @@ fm_hcm_host_spawn() {  # <session> <machine> <host-home> <host-session> <space> 
   shift 5
   fm_backend_hc_atom_valid "$hsession" || { fm_hcm_err "refusing host hc session '$hsession'"; return 1; }
   fm_backend_hc_atom_valid "$space" || { fm_hcm_err "refusing hc space '$space'"; return 1; }
+  local -a token_env=()
+  [ -z "${FM_HCM_GH_TOKEN_FILE:-}" ] || token_env=(--env "FM_WORKER_GH_TOKEN_FILE=$FM_HCM_GH_TOKEN_FILE")
   fm_hcm_exec "$session" "$machine" 600 --cwd "$host_home" --env "FM_HOME=$host_home" \
-    --env "HC_SESSION=$hsession" --env "FM_HC_SPACE=$space" -- "$host_home/bin/fm-spawn.sh" "$@"
+    --env "HC_SESSION=$hsession" --env "FM_HC_SPACE=$space" ${token_env[@]+"${token_env[@]}"} -- "$host_home/bin/fm-spawn.sh" "$@"
 }
 
 fm_hcm_host_record() {  # <session> <machine> <host-home> <host-session> <id>
@@ -462,4 +472,51 @@ fm_hcm_meta_set() {  # <meta> <key> <value>
     fm_hcm_err "could not update '$key' in '$meta'"
     return 1
   fi
+}
+
+fm_hcm_gh_token_clear() {  # <session> <machine> <host-home> <id>
+  fm_hcm_project_atom_ok "${4:-}" || return 1
+  fm_hcm_exec "$1" "$2" 60 --cwd "$3" --env "FM_HOME=$3" -- "$3/bin/fm-worker-host.sh" gh-token-clear "$4" >/dev/null 2>&1
+}
+
+# Sets FM_HCM_GH_TOKEN_FILE to the host path on success. A refusal clears what
+# it made. No readable token is a warning, not a refusal.
+fm_hcm_gh_token_inject() {  # <session> <machine> <host-home> <id>
+  local session=${1:-} machine=${2:-} host_home=${3:-} id=${4:-} flag token prep path
+  FM_HCM_GH_TOKEN_FILE=
+  flag=$(fm_hcm_entry_field "$machine" gh_token) || flag=''
+  [ "$flag" != off ] || return 4
+  token=$(command gh auth token 2>/dev/null) || token=''
+  if [ -z "$token" ]; then
+    printf 'warning: no GitHub token could be read on this Mac (gh is not logged in), so git pushes and pull requests on %s will fail for task %s\n' "$machine" "$id" >&2
+    return 3
+  fi
+  if ! prep=$(fm_hcm_exec "$session" "$machine" 60 --cwd "$host_home" --env "FM_HOME=$host_home" -- \
+    "$host_home/bin/fm-worker-host.sh" gh-token-prepare "$id" 2>&1); then
+    token=
+    printf '%s\n' "$prep" >&2
+    fm_hcm_err "refusing the spawn: the GitHub token cannot be kept in memory on '$machine'; set gh_token=off for the machine to run without it"
+    return 1
+  fi
+  path=$(printf '%s\n' "$prep" | sed -n 's/^path=//p' | tail -1)
+  if ! fm_hcm_abs_path_ok "$path"; then
+    token=
+    fm_hcm_gh_token_clear "$session" "$machine" "$host_home" "$id" || true
+    fm_hcm_err "the host gave no usable token path"
+    return 1
+  fi
+  if ! printf '%s' "$token" | fm_hcm_file_write "$session" "$machine" "$path"; then
+    token=
+    fm_hcm_gh_token_clear "$session" "$machine" "$host_home" "$id" || true
+    fm_hcm_err "could not write the GitHub token to '$machine'"
+    return 1
+  fi
+  token=
+  if ! fm_hcm_exec "$session" "$machine" 60 --cwd "$host_home" --env "FM_HOME=$host_home" -- \
+    "$host_home/bin/fm-worker-host.sh" gh-token-verify "$id" >/dev/null 2>&1; then
+    fm_hcm_gh_token_clear "$session" "$machine" "$host_home" "$id" || true
+    fm_hcm_err "the GitHub token file on '$machine' is not private or is empty"
+    return 1
+  fi
+  FM_HCM_GH_TOKEN_FILE=$path
 }

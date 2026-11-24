@@ -261,4 +261,86 @@ test_bad_wait_arguments() {
   pass "wait refuses malformed arguments"
 }
 
-fm_test_run test_refusal_without_the_marker test_setup test_doctor test_sync_code test_ensure_project test_inbox_put test_wait test_bad_wait_arguments
+tok_host() { # <home> <root> <fstype> <verb> [args...]
+  local h=$1 root=$2 fs=$3; shift 3
+  FM_HOME="$h" FM_WORKER_HOST_TOKEN_ROOT="$root" FM_WORKER_HOST_TOKEN_FSTYPE="$fs" "$HOST" "$@"
+}
+
+mode_of() { if stat -c '%a' "$1" >/dev/null 2>&1; then stat -c '%a' "$1"; else stat -f '%Lp' "$1"; fi; }
+
+test_gh_token_prepare_makes_a_private_memory_file() {
+  local h root out
+  h=$(new_home tok-prepare); root="$TMP_ROOT/tok-prepare-shm"; mkdir -p "$root"
+  out=$(tok_host "$h" "$root" tmpfs gh-token-prepare t1 2>&1) || fail "prepare failed: $out"
+  assert_equals "path=$root/fm-t1/gh-token" "$out" "prepare prints the file path"
+  assert_equals 700 "$(mode_of "$root/fm-t1")" "the directory is 0700"
+  assert_equals 600 "$(mode_of "$root/fm-t1/gh-token")" "the file is 0600"
+  [ ! -s "$root/fm-t1/gh-token" ] || fail "prepare must create an empty file"
+  tok_host "$h" "$root" tmpfs gh-token-prepare t1 >/dev/null 2>&1 || fail "a repeat prepare must succeed"
+  pass "gh-token-prepare creates a 0700 directory and an empty 0600 file"
+}
+
+test_gh_token_prepare_refuses_disk_backed_storage() {
+  local h root out rc=0
+  h=$(new_home tok-disk); root="$TMP_ROOT/tok-disk-shm"; mkdir -p "$root"
+  out=$(tok_host "$h" "$root" ext4 gh-token-prepare t1 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "prepare must refuse a disk-backed root"
+  assert_contains "$out" "not memory-backed" "the refusal names the reason"
+  [ ! -e "$root/fm-t1" ] || fail "a refused prepare must create nothing"
+  out=$(tok_host "$h" "$TMP_ROOT/tok-missing-shm" tmpfs gh-token-prepare t1 2>&1) && fail "prepare must refuse a missing root"
+  assert_contains "$out" "not a writable directory" "a missing root is named"
+  pass "gh-token-prepare refuses a root that is not writable tmpfs"
+}
+
+test_gh_token_verify_checks_mode_owner_and_content() {
+  local h root out rc=0
+  h=$(new_home tok-verify); root="$TMP_ROOT/tok-verify-shm"; mkdir -p "$root"
+  tok_host "$h" "$root" tmpfs gh-token-prepare t1 >/dev/null || fail "prepare failed"
+  out=$(tok_host "$h" "$root" tmpfs gh-token-verify t1 2>&1) && fail "an empty file must not verify"
+  assert_contains "$out" "empty" "an empty file is named"
+  printf 'fake-value\n' > "$root/fm-t1/gh-token"
+  out=$(tok_host "$h" "$root" tmpfs gh-token-verify t1 2>&1) || fail "a filled private file must verify: $out"
+  assert_equals ok "$out" "verify prints ok"
+  chmod 644 "$root/fm-t1/gh-token"
+  out=$(tok_host "$h" "$root" tmpfs gh-token-verify t1 2>&1) && fail "a 0644 file must not verify"
+  assert_contains "$out" "mode" "the loose mode is named"
+  chmod 600 "$root/fm-t1/gh-token"; chmod 755 "$root/fm-t1"
+  out=$(tok_host "$h" "$root" tmpfs gh-token-verify t1 2>&1) && fail "a 0755 directory must not verify"
+  chmod 700 "$root/fm-t1"
+  assert_not_contains "$out" "fake-value" "verify never prints the content"
+  pass "gh-token-verify demands a 0700 directory, a 0600 non-empty file, and prints no content"
+}
+
+test_gh_token_clear_removes_the_directory() {
+  local h root
+  h=$(new_home tok-clear); root="$TMP_ROOT/tok-clear-shm"; mkdir -p "$root"
+  tok_host "$h" "$root" tmpfs gh-token-prepare t1 >/dev/null || fail "prepare failed"
+  tok_host "$h" "$root" tmpfs gh-token-prepare t2 >/dev/null || fail "prepare failed"
+  tok_host "$h" "$root" tmpfs gh-token-clear t1 >/dev/null || fail "clear failed"
+  [ ! -e "$root/fm-t1" ] || fail "clear left the directory"
+  [ -d "$root/fm-t2" ] || fail "clear removed another task's directory"
+  tok_host "$h" "$root" tmpfs gh-token-clear t1 >/dev/null || fail "clearing a missing directory must succeed"
+  pass "gh-token-clear removes only the named task's directory"
+}
+
+test_gh_token_prepare_sweeps_only_stale_token_directories() {
+  local h root
+  h=$(new_home tok-sweep); root="$TMP_ROOT/tok-sweep-shm"; mkdir -p "$root/fm-old" "$root/fm-other" "$root/unrelated"
+  printf 'x' > "$root/fm-old/gh-token"
+  printf 'x' > "$root/fm-other/notes"
+  printf 'x' > "$root/unrelated/gh-token"
+  # The default one-day age leaves a fresh directory alone; zero minutes sweeps it.
+  tok_host "$h" "$root" tmpfs gh-token-prepare t1 >/dev/null || fail "prepare failed"
+  [ -d "$root/fm-old" ] || fail "a directory younger than a day was swept"
+  FM_WORKER_HOST_TOKEN_MAX_MIN=0 tok_host "$h" "$root" tmpfs gh-token-prepare t1 >/dev/null || fail "prepare failed"
+  [ ! -e "$root/fm-old" ] || fail "a stale token directory was not swept"
+  [ -d "$root/fm-other" ] || fail "a directory without a gh-token file was swept"
+  [ -d "$root/unrelated" ] || fail "a directory outside the fm-* names was swept"
+  [ -f "$root/fm-t1/gh-token" ] || fail "the sweep removed the task's own fresh directory"
+  pass "the sweep removes only stale fm-*/gh-token directories and never the new one"
+}
+
+fm_test_run test_refusal_without_the_marker test_setup test_doctor test_sync_code test_ensure_project test_inbox_put test_wait test_bad_wait_arguments \
+  test_gh_token_prepare_makes_a_private_memory_file test_gh_token_prepare_refuses_disk_backed_storage \
+  test_gh_token_verify_checks_mode_owner_and_content test_gh_token_clear_removes_the_directory \
+  test_gh_token_prepare_sweeps_only_stale_token_directories
