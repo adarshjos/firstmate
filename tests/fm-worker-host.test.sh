@@ -115,6 +115,22 @@ test_sync_code() {
   git -C "$SRC" bundle create "$BUNDLE" main "^$C2" >/dev/null 2>&1
   OUT=$(sync_code "$C3" "$BUNDLE") || fail "sync-code did not take the commit from a bundle: $OUT"
   assert_equals "$C3" "$(git -C "$TMP_ROOT/code-root" rev-parse HEAD)" 'sync-code did not check out the bundled commit'
+  # The Mac bundles origin/main..HEAD, which carries a HEAD ref and no branch.
+  git clone -q "$SRC" "$TMP_ROOT/mac-code"
+  git -C "$TMP_ROOT/mac-code" commit -q --allow-empty -m c4
+  C4=$(git -C "$TMP_ROOT/mac-code" rev-parse HEAD)
+  git -C "$TMP_ROOT/mac-code" bundle create "$TMP_ROOT/c4.bundle" origin/main..HEAD >/dev/null 2>&1
+  assert_equals "" "$(git -C "$TMP_ROOT/mac-code" bundle list-heads "$TMP_ROOT/c4.bundle" | grep -v ' HEAD$' || true)" 'the Mac-style bundle must carry only HEAD'
+  OUT=$(sync_code "$C4" "$TMP_ROOT/c4.bundle") || fail "sync-code did not take the commit from a Mac-style bundle: $OUT"
+  assert_equals "$C4" "$(git -C "$TMP_ROOT/code-root" rev-parse HEAD)" 'sync-code did not check out the commit from a Mac-style bundle'
+  OUT=$(sync_code "$C3" "$TMP_ROOT/c4.bundle") || fail "sync-code could not return to an older commit with a bundle given: $OUT"
+  OUT=$(sync_code "$C4" "$TMP_ROOT/no-such.bundle"); RC=$?
+  [ "$RC" -eq 0 ] || fail "sync-code must not need the bundle for a commit it already has"
+  git -C "$TMP_ROOT/code-root" checkout -q --detach "$C3"
+  C5=$(git -C "$TMP_ROOT/mac-code" commit-tree -m c5 -p "$C4" "$(git -C "$TMP_ROOT/mac-code" rev-parse "$C4^{tree}")")
+  OUT=$(sync_code "$C5" "$TMP_ROOT/c4.bundle"); RC=$?
+  [ "$RC" -ne 0 ] || fail "sync-code accepted a commit the bundle does not hold"
+  assert_contains "$OUT" 'is not available' 'the missing commit is named'
   OUT=$(sync_code 'not-a-sha'); RC=$?
   [ "$RC" -ne 0 ] || fail "sync-code accepted a non-hex revision"
   OUT=$(sync_code '--upload-pack=x'); RC=$?

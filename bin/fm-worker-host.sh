@@ -181,7 +181,7 @@ cmd_doctor() {
 }
 
 cmd_sync_code() {
-  local sha=${1:-} bundle=${2:-} code=${FM_WORKER_HOST_CODE_ROOT:-$ROOT} head
+  local sha=${1:-} bundle=${2:-} code=${FM_WORKER_HOST_CODE_ROOT:-$ROOT} head fetched
   [ "$#" -ge 1 ] && [ "$#" -le 2 ] || die "usage: sync-code <sha> [bundle-path]"
   case "$sha" in ''|*[!0-9a-fA-F]*) die "sync-code: the revision must be a hexadecimal commit id" ;; esac
   [ "${#sha}" -ge 7 ] && [ "${#sha}" -le 64 ] || die "sync-code: the revision length is not a commit id"
@@ -192,8 +192,12 @@ cmd_sync_code() {
   if ! git -C "$code" cat-file -e "$sha^{commit}" 2>/dev/null; then
     if [ -n "$bundle" ]; then
       [ -f "$bundle" ] || die "sync-code: no bundle at $bundle"
-      git -C "$code" fetch --quiet -- "$bundle" 'refs/*:refs/fm-worker-host/*' 2>/dev/null \
-        || die "sync-code: the bundle could not be fetched"
+      # The Mac bundles origin/main..HEAD, so the bundle holds HEAD and no
+      # branch; an older bundle may hold branches and no HEAD. Either shape counts.
+      fetched=0
+      git -C "$code" fetch --quiet -- "$bundle" 'HEAD:refs/fm-worker-host/head' 2>/dev/null && fetched=1
+      git -C "$code" fetch --quiet -- "$bundle" 'refs/*:refs/fm-worker-host/*' 2>/dev/null && fetched=1
+      [ "$fetched" -eq 1 ] || die "sync-code: the bundle could not be fetched"
     else
       git -C "$code" fetch --quiet origin 2>/dev/null || true
     fi
