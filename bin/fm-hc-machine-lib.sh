@@ -503,7 +503,7 @@ fm_hcm_gh_token_inject() {  # <session> <machine> <host-home> <id>
   [ "$flag" != off ] || return 4
   token=$(command gh auth token 2>/dev/null) || token=''
   if [ -z "$token" ]; then
-    printf 'warning: no GitHub token could be read on this Mac (gh is not logged in), so git pushes and pull requests on %s will fail for task %s\n' "$machine" "$id" >&2
+    printf 'warning: no GitHub token could be read on this Mac (gh is not logged in), so private clones, git pushes and pull requests on %s will fail for task %s\n' "$machine" "$id" >&2
     return 3
   fi
   if ! prep=$(fm_hcm_exec "$session" "$machine" 60 --cwd "$host_home" --env "FM_HOME=$host_home" -- \

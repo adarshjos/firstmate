@@ -564,7 +564,7 @@ test_no_gh_login_spawns_without_a_token_and_says_so() {
   brief mt1
   out=$(run_scout mt1) || rc=$?
   expect_code 0 "$rc" "a spawn without a gh login must still succeed"$'\n'"$out"
-  assert_contains "$out" "git pushes and pull requests on agent-host will fail" "the missing token is stated plainly"
+  assert_contains "$out" "private clones, git pushes and pull requests on agent-host will fail" "the missing token is stated plainly"
   assert_absent "$W_DIR/shm/fm-mt1" "no token directory without a token"
   assert_not_contains "$(cat "$W_HOST/spawn.env")" "gh-token" "the host spawn gets no token path"
   assert_not_contains "$(cat "$W_DIR/hc/log")" "gh-token-prepare" "the host is not asked to prepare a token file"
