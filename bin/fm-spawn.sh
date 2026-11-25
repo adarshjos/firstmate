@@ -1836,7 +1836,7 @@ spawn_remote_secondmate() {
 # rolls back a record whose backlog commit is still pending.
 spawn_machine_task() {
   local machine=$MACHINE_ARG session hsession host_home project origin space code
-  local host_out host_meta host_row term wt host_branch host_tag label_json brief_mode token_rc
+  local host_out host_meta host_row term wt host_branch host_tag label_json brief_mode
   local -a host_args
   # shellcheck source=bin/fm-hc-machine-lib.sh
   . "$SCRIPT_DIR/fm-hc-machine-lib.sh"
