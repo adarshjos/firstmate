@@ -544,16 +544,17 @@ test_token_goes_to_a_private_memory_file_and_nowhere_else() {
   assert_not_contains "$out" "$FAKE_TOKEN" "the spawn output never shows the token"
   assert_not_contains "$out" "no GitHub token" "a spawn with a token does not warn about a missing one"
 
-  l_brief=$(grep -n "$W_HOST/data/mt1/brief.md" "$W_DIR/hc/log" | head -1 | cut -d: -f1)
+  l_proj=$(grep -n $'\x1fensure-project\x1f' "$W_DIR/hc/log" | head -1 | cut -d: -f1)
   l_prep=$(grep -n $'\x1fgh-token-prepare\x1f' "$W_DIR/hc/log" | head -1 | cut -d: -f1)
   l_write=$(grep -n $'\x1ffile\x1fwrite\x1f' "$W_DIR/hc/log" | grep "fm-mt1/gh-token" | head -1 | cut -d: -f1)
   l_verify=$(grep -n $'\x1fgh-token-verify\x1f' "$W_DIR/hc/log" | head -1 | cut -d: -f1)
   l_spawn=$(grep -n 'bin/fm-spawn.sh' "$W_DIR/hc/log" | head -1 | cut -d: -f1)
-  for v in "$l_brief" "$l_prep" "$l_write" "$l_verify" "$l_spawn"; do
+  for v in "$l_proj" "$l_prep" "$l_write" "$l_verify" "$l_spawn"; do
     [ -n "$v" ] || fail "a token step is missing from the call log"$'\n'"$(cat "$W_DIR/hc/log")"
   done
-  { [ "$l_brief" -lt "$l_prep" ] && [ "$l_prep" -lt "$l_write" ] && [ "$l_write" -lt "$l_verify" ] && [ "$l_verify" -lt "$l_spawn" ]; } \
-    || fail "token steps ran out of order: $l_brief $l_prep $l_write $l_verify $l_spawn"
+  { [ "$l_prep" -lt "$l_write" ] && [ "$l_write" -lt "$l_verify" ] && [ "$l_verify" -lt "$l_proj" ] && [ "$l_proj" -lt "$l_spawn" ]; } \
+    || fail "token steps ran out of order: $l_prep $l_write $l_verify $l_proj $l_spawn"
+  assert_contains "$(grep $'\x1fensure-project\x1f' "$W_DIR/hc/log")" "FM_WORKER_GH_TOKEN_FILE=$W_DIR/shm/fm-mt1/gh-token" "the clone step is told the token path"
   pass "machine spawn: the token lands in a 0600 memory file before the host spawn and appears nowhere else"
 }
 
@@ -625,6 +626,21 @@ test_a_failed_host_spawn_removes_the_token_file() {
   pass "machine spawn: a failed host spawn deletes the token file"
 }
 
+test_a_failed_clone_removes_the_token_file() {
+  local out rc=0
+  world tokenclone
+  brief mt1
+  fake_gh_logged_in
+  printf '%s\n' "$W_DIR/no-such-origin.git" > "$W_DIR/hc/origin.local"
+  out=$(run_scout mt1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a failed clone must fail the spawn"$'\n'"$out"
+  assert_contains "$out" "could not prepare project" "the failed clone is named"
+  assert_absent "$W_DIR/shm/fm-mt1" "a failed clone leaves no token behind"
+  assert_absent "$W_HOST/spawn.args" "the host never spawned"
+  assert_equals "" "$(grep -rl --exclude=gh -- "$FAKE_TOKEN" "$W_DIR" 2>/dev/null || true)" "the token appears nowhere after a failed clone"
+  pass "machine spawn: a failed clone deletes the token file"
+}
+
 test_a_failed_token_write_refuses_and_cleans_up() {
   local out rc=0
   world tokenwrite
@@ -662,4 +678,5 @@ fm_test_run \
   test_disk_backed_storage_refuses_the_spawn \
   test_a_disallowed_project_never_reads_the_token \
   test_a_failed_host_spawn_removes_the_token_file \
-  test_a_failed_token_write_refuses_and_cleans_up
+  test_a_failed_token_write_refuses_and_cleans_up \
+  test_a_failed_clone_removes_the_token_file

@@ -45,8 +45,9 @@
 # prefixed so no local code reads it as a Mac path.
 #
 # GitHub token: a machine spawn copies this Mac's `gh auth token` into a
-# memory-only file on the host (bin/fm-worker-host.sh gh-token-*), and the
-# host spawn exports it as GH_TOKEN at launch. The token travels only as stdin
+# memory-only file on the host (bin/fm-worker-host.sh gh-token-*) during stage,
+# before the project clone. The host's clone, fetch and spawn read it from that
+# file. The token travels only as stdin
 # of `hc file write`, never in an argument, log or record. Put `gh_token=off`
 # on the machine's line in config/hc-machines to stop the injection.
 #
@@ -370,18 +371,32 @@ fm_hcm_stage() {  # <session> <machine> <host-home> <code-root> <project> <origi
     return 1
   fi
   fm_hcm_sync_code "$session" "$machine" "$host_home" "$code" >/dev/null || { rm -f "$mapped"; return 1; }
-  if ! fm_hcm_exec "$session" "$machine" 300 --cwd "$host_home" --env "FM_HOME=$host_home" -- \
+  # The token goes first: a private clone needs it, and the host reads it from
+  # the file for that one git process only.
+  local token_rc=0
+  fm_hcm_gh_token_inject "$session" "$machine" "$host_home" "$id" || token_rc=$?
+  case "$token_rc" in 0 | 3 | 4) ;; *) rm -f "$mapped"; return 1 ;; esac
+  local -a token_env=()
+  [ -z "${FM_HCM_GH_TOKEN_FILE:-}" ] || token_env=(--env "FM_WORKER_GH_TOKEN_FILE=$FM_HCM_GH_TOKEN_FILE")
+  if ! fm_hcm_exec "$session" "$machine" 300 --cwd "$host_home" --env "FM_HOME=$host_home" ${token_env[@]+"${token_env[@]}"} -- \
     "$host_home/bin/fm-worker-host.sh" ensure-project "$project" "$origin" >/dev/null; then
     rm -f "$mapped"
+    fm_hcm_stage_drop_token "$session" "$machine" "$host_home" "$id"
     fm_hcm_err "could not prepare project '$project' on '$machine'"
     return 1
   fi
   if ! fm_hcm_file_write "$session" "$machine" "$host_home/data/$id/brief.md" < "$mapped"; then
     rm -f "$mapped"
+    fm_hcm_stage_drop_token "$session" "$machine" "$host_home" "$id"
     fm_hcm_err "could not write the brief to '$machine'"
     return 1
   fi
   rm -f "$mapped"
+}
+
+fm_hcm_stage_drop_token() {  # <session> <machine> <host-home> <id>
+  [ -z "${FM_HCM_GH_TOKEN_FILE:-}" ] || fm_hcm_gh_token_clear "$1" "$2" "$3" "$4" || true
+  FM_HCM_GH_TOKEN_FILE=
 }
 
 # The host's own spawn, one exec call. HC_SESSION and FM_HC_SPACE route the

@@ -28,7 +28,9 @@
 # tracked tree is refused. FM_WORKER_HOST_CODE_ROOT overrides the checkout.
 #
 # ensure-project clones <origin> into projects/<name>, or fetches when the
-# clone exists and its origin is the same. A different origin is refused.
+# clone exists and its origin is the same. A different origin is refused. When
+# FM_WORKER_GH_TOKEN_FILE names a non-empty file, the clone and the fetch run
+# with GH_TOKEN read from it and gh as the credential helper.
 #
 # inbox-put writes stdin as a steering record through the idempotent writer
 # (bin/fm-task-inbox-lib.sh) and prints the host record name. The parent's
@@ -202,6 +204,22 @@ cmd_sync_code() {
   printf 'head=%s\n' "$head"
 }
 
+# git with the task's token for this one process: the file is read here and
+# exported as GH_TOKEN, and gh answers git's credential request. Nothing goes in
+# an argument, a URL or the global git config.
+host_git_authed() {
+  local file=${FM_WORKER_GH_TOKEN_FILE:-}
+  if [ -n "$file" ] && [ ! -L "$file" ] && [ -s "$file" ]; then
+    (
+      GH_TOKEN=$(cat -- "$file")
+      export GH_TOKEN GIT_TERMINAL_PROMPT=0
+      exec git -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"
+    )
+  else
+    git "$@"
+  fi
+}
+
 cmd_ensure_project() {
   local name=${1:-} origin=${2:-} dest current
   [ "$#" -eq 2 ] || die "usage: ensure-project <name> <origin>"
@@ -211,12 +229,12 @@ cmd_ensure_project() {
   if [ -d "$dest/.git" ]; then
     current=$(git -C "$dest" remote get-url origin 2>/dev/null) || current=''
     [ "$current" = "$origin" ] || die "ensure-project: $name already has a different origin"
-    git -C "$dest" fetch --quiet --prune origin || die "ensure-project: fetch failed"
+    host_git_authed -C "$dest" fetch --quiet --prune origin || die "ensure-project: fetch failed"
     printf 'fetched %s\n' "$name"
   else
     [ ! -e "$dest" ] || die "ensure-project: $dest exists and is not a clone"
     mkdir -p "$HOME_DIR/projects"
-    git clone --quiet -- "$origin" "$dest" || { rm -rf -- "$dest"; die "ensure-project: clone failed"; }
+    host_git_authed clone --quiet -- "$origin" "$dest" || { rm -rf -- "$dest"; die "ensure-project: clone failed"; }
     printf 'cloned %s\n' "$name"
   fi
 }

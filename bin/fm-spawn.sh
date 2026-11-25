@@ -1913,11 +1913,8 @@ spawn_machine_task() {
   fi
   SPAWN_TASK_LOCK_HELD=1
   code=${FM_HCM_CODE_ROOT:-$FM_ROOT}
-  fm_hcm_stage "$session" "$machine" "$host_home" "$code" "$project" "$origin" "$FM_HOME" "$ID" "$BRIEF" || exit 1
   FM_HCM_GH_TOKEN_FILE=
-  token_rc=0
-  fm_hcm_gh_token_inject "$session" "$machine" "$host_home" "$ID" || token_rc=$?
-  case "$token_rc" in 0 | 3 | 4) ;; *) exit 1 ;; esac
+  fm_hcm_stage "$session" "$machine" "$host_home" "$code" "$project" "$origin" "$FM_HOME" "$ID" "$BRIEF" || exit 1
   space="fm-$(fm_backend_hometag)"
   host_args=("$ID" "$host_home/projects/$project")
   if [ "$KIND" = scout ]; then

@@ -149,6 +149,40 @@ test_ensure_project() {
   pass "ensure-project clones, refreshes, and refuses a changed origin or a bad name"
 }
 
+test_ensure_project_uses_the_token_without_exposing_it() {
+  local h origin fake real token=ghp_FAKEclonetoken0123456789 log out
+  h=$(new_home clone-token-home)
+  origin="$TMP_ROOT/clone-token-origin"
+  git init -q -b main "$origin"
+  git -C "$origin" commit -q --allow-empty -m p1
+  real=$(command -v git)
+  fake="$TMP_ROOT/clone-token-bin"; log="$TMP_ROOT/clone-token.log"
+  mkdir -p "$fake"; : > "$log"
+  cat > "$fake/git" <<SH
+#!/bin/sh
+printf 'ARGS %s\n' "\$*" >> "$log"
+[ "\${GH_TOKEN:-}" != "$token" ] || printf 'ENV-TOKEN-SET\n' >> "$log"
+exec "$real" "\$@"
+SH
+  chmod +x "$fake/git"
+  mkdir -p "$TMP_ROOT/clone-token-shm"
+  printf '%s' "$token" > "$TMP_ROOT/clone-token-shm/gh-token"
+  out=$(PATH="$fake:$PATH" FM_WORKER_GH_TOKEN_FILE="$TMP_ROOT/clone-token-shm/gh-token" run_host "$h" ensure-project alpha "$origin" 2>&1) \
+    || fail "ensure-project with a token failed: $out"
+  out=$(PATH="$fake:$PATH" FM_WORKER_GH_TOKEN_FILE="$TMP_ROOT/clone-token-shm/gh-token" run_host "$h" ensure-project alpha "$origin" 2>&1) \
+    || fail "ensure-project fetch with a token failed: $out"
+  assert_contains "$(grep -c ENV-TOKEN-SET "$log")" 2 "the clone and the fetch both ran with GH_TOKEN set"
+  assert_contains "$(cat "$log")" "credential.helper=!gh auth git-credential" "git is pointed at gh for credentials"
+  assert_not_contains "$(cat "$log")" "$token" "the token is in no git argument"
+  assert_not_contains "$(git -C "$h/projects/alpha" config --list)" "$token" "the clone's config holds no token"
+  assert_not_contains "$(git -C "$h/projects/alpha" remote get-url origin)" "$token" "the origin URL holds no token"
+  : > "$log"
+  out=$(PATH="$fake:$PATH" run_host "$h" ensure-project alpha "$origin" 2>&1) || fail "ensure-project without a token failed: $out"
+  assert_not_contains "$(cat "$log")" "ENV-TOKEN-SET" "no token file means no GH_TOKEN"
+  assert_not_contains "$(cat "$log")" "credential.helper" "no token file means no credential override"
+  pass "ensure-project reads the token file into GH_TOKEN for git only"
+}
+
 test_inbox_put() {
   IH=$(new_home inbox-home)
   put() { printf '%s' "$3" | run_host "$IH" inbox-put "$1" "$2"; }
@@ -340,7 +374,7 @@ test_gh_token_prepare_sweeps_only_stale_token_directories() {
   pass "the sweep removes only stale fm-*/gh-token directories and never the new one"
 }
 
-fm_test_run test_refusal_without_the_marker test_setup test_doctor test_sync_code test_ensure_project test_inbox_put test_wait test_bad_wait_arguments \
+fm_test_run test_refusal_without_the_marker test_setup test_doctor test_sync_code test_ensure_project test_ensure_project_uses_the_token_without_exposing_it test_inbox_put test_wait test_bad_wait_arguments \
   test_gh_token_prepare_makes_a_private_memory_file test_gh_token_prepare_refuses_disk_backed_storage \
   test_gh_token_verify_checks_mode_owner_and_content test_gh_token_clear_removes_the_directory \
   test_gh_token_prepare_sweeps_only_stale_token_directories
