@@ -13,6 +13,7 @@
 #   fm-worker-host.sh gh-token-prepare <task-id>
 #   fm-worker-host.sh gh-token-verify <task-id>
 #   fm-worker-host.sh gh-token-clear <task-id>
+#   fm-worker-host.sh spawn-abort <task-id>
 #
 # setup writes the marker (machine=, parent_tag=), pins config/backend=hc,
 # turns the backlog gate off (config/backlog-backend=manual), and seeds a
@@ -56,6 +57,11 @@
 # prints path=<file>. The parent then writes the token into that file. verify
 # checks the modes, the owner and that the file is not empty, and never prints
 # the content. clear removes the directory. fm-teardown.sh also clears it.
+# spawn-abort cleans up after a host spawn that gave up before it wrote a task
+# record. It closes the hc terminals labelled for the task in this home (HC_SESSION
+# selects the session; FM_HC_BIN overrides hc), deletes the token directory, and
+# prints record=absent. With a task record present it changes nothing and prints
+# record=present, because fm-teardown.sh owns that task.
 # FM_WORKER_HOST_TOKEN_ROOT (default /dev/shm) moves the root,
 # FM_WORKER_HOST_TOKEN_MAX_MIN (default 1440) sets the sweep age, and
 # FM_WORKER_HOST_TOKEN_FSTYPE overrides the detected filesystem type (tests).
@@ -341,6 +347,35 @@ cmd_gh_token_clear() {
   rm -rf -- "$(gh_token_root)/fm-$id"
 }
 
+cmd_spawn_abort() {
+  local id=${1:-} tag list addr hc=${FM_HC_BIN:-hc}
+  [ "$#" -eq 1 ] || die "usage: spawn-abort <task-id>"
+  valid_task_id "$id" || die "spawn-abort: bad task id"
+  if [ -e "$HOME_DIR/state/$id.meta" ] || [ -L "$HOME_DIR/state/$id.meta" ]; then
+    printf 'record=present\n'
+    return 0
+  fi
+  tag=$(FM_HOME=$HOME_DIR FM_ROOT=$ROOT bash -c '. "$FM_ROOT/bin/fm-backend-hometag-lib.sh" && fm_backend_hometag') \
+    || die "spawn-abort: could not derive the home tag"
+  [ -n "$tag" ] || die "spawn-abort: the home tag is empty"
+  list=$(abort_terminals "$hc" "$id" "$tag") || die "spawn-abort: hc ls failed"
+  for addr in $list; do
+    case "$addr" in t*[!0-9a-z]*|[!t]*|t) die "spawn-abort: unexpected terminal address" ;; esac
+    "$hc" kill --json "$addr" >/dev/null 2>&1 || true
+    "$hc" rm --json "$addr" >/dev/null 2>&1 || true
+  done
+  list=$(abort_terminals "$hc" "$id" "$tag") || die "spawn-abort: hc ls failed"
+  [ -z "$list" ] || die "spawn-abort: a terminal for $id is still present"
+  rm -rf -- "$(gh_token_root)/fm-$id"
+  printf 'record=absent\n'
+}
+
+abort_terminals() { # <hc> <id> <tag>: addresses of the task's terminals in this home
+  local out
+  out=$("$1" ls --json --label "firstmate.task=fm-$2" --label "firstmate.home=$3" 2>/dev/null </dev/null) || return 1
+  printf '%s' "$out" | jq -r '.terminals[]?.address // empty'
+}
+
 acknowledged_json() { # <inbox-dir> -> JSON array of parent record names
   local inbox=$1 name host
   if [ -f "$inbox/.map" ]; then
@@ -447,7 +482,7 @@ VERB=$1
 shift
 case "$VERB" in
   -h|--help|help) sed -n '2,/^set -eu/{/^set -eu/!p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-  setup|doctor|sync-code|ensure-project|inbox-put|wait|gh-token-prepare|gh-token-verify|gh-token-clear) ;;
+  setup|doctor|sync-code|ensure-project|inbox-put|wait|gh-token-prepare|gh-token-verify|gh-token-clear|spawn-abort) ;;
   *) die "unknown verb: $VERB" ;;
 esac
 HOME_DIR=$(home_dir)
@@ -464,6 +499,7 @@ case "$VERB" in
       gh-token-prepare) cmd_gh_token_prepare "$@" ;;
       gh-token-verify) cmd_gh_token_verify "$@" ;;
       gh-token-clear) cmd_gh_token_clear "$@" ;;
+      spawn-abort) cmd_spawn_abort "$@" ;;
     esac
     ;;
 esac

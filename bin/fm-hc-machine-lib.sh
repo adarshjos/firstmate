@@ -427,6 +427,17 @@ fm_hcm_host_teardown() {  # <session> <machine> <host-home> <host-session> <id> 
     --env "HC_SESSION=$hsession" -- "$host_home/bin/fm-teardown.sh" "$id" "$@"
 }
 
+# Closes what a host spawn left when it gave up before writing a task record: the
+# task's host terminal and token directory. Prints record=absent or record=present
+# (a recorded task is left to fm_hcm_host_teardown).
+fm_hcm_host_abort() {  # <session> <machine> <host-home> <host-session> <id>
+  local session=${1:-} machine=${2:-} host_home=${3:-} hsession=${4:-} id=${5:-}
+  fm_hcm_project_atom_ok "$id" || { fm_hcm_err "refusing task id '$id'"; return 1; }
+  fm_backend_hc_atom_valid "$hsession" || { fm_hcm_err "refusing host hc session '$hsession'"; return 1; }
+  fm_hcm_exec "$session" "$machine" 120 --cwd "$host_home" --env "FM_HOME=$host_home" \
+    --env "HC_SESSION=$hsession" -- "$host_home/bin/fm-worker-host.sh" spawn-abort "$id"
+}
+
 fm_hcm_host_has_report() {  # <session> <machine> <host-home> <id>; 0 present, 1 confirmed absent, 2 unknown
   local out
   out=$(fm_hcm_exec "$1" "$2" 60 -- sh -c 'if test -s "$1"; then echo present; else echo absent; fi' _ "$3/data/$4/report.md" 2>/dev/null) || return 2

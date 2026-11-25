@@ -1019,6 +1019,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-kimi-trust-lib.sh"
 # shellcheck source=bin/fm-control-lib.sh
 . "$SCRIPT_DIR/fm-control-lib.sh"
+# shellcheck source=bin/fm-worker-git-lib.sh
+. "$SCRIPT_DIR/fm-worker-git-lib.sh"
 # shellcheck source=bin/fm-gate-refuse-lib.sh
 . "$SCRIPT_DIR/fm-gate-refuse-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
@@ -1928,10 +1930,22 @@ spawn_machine_task() {
   [ -z "$EFFORT" ] || host_args+=(--effort "$EFFORT")
   host_args+=(--dispatch-override "${DISPATCH_OVERRIDE:-resolved by parent home}")
   spawn_machine_cleanup_host() {  # <why>
-    local cleanup_out has_report=0
+    local cleanup_out has_report=0 abort_out='' abort_clean=0
     [ -z "$FM_HCM_GH_TOKEN_FILE" ] || fm_hcm_gh_token_clear "$session" "$machine" "$host_home" "$ID" || true
+    # A host spawn that gave up leaves its terminal and no task record, which
+    # the teardown below cannot see, and a retry would collide with the terminal.
+    if abort_out=$(fm_hcm_host_abort "$session" "$machine" "$host_home" "$hsession" "$ID" 2>&1) &&
+      [ "$abort_out" = "record=absent" ]; then
+      abort_clean=1
+    elif [ "$abort_out" != "record=present" ]; then
+      echo "warning: could not close the host terminal for $ID on '$machine': ${abort_out##*$'\n'}" >&2
+    fi
     if cleanup_out=$(fm_hcm_host_teardown "$session" "$machine" "$host_home" "$hsession" "$ID" 2>&1); then
       echo "error: $1; the host task for $ID on '$machine' was cleaned up" >&2
+      return 0
+    fi
+    if [ "$abort_clean" = 1 ]; then
+      echo "error: $1; the host terminal for $ID on '$machine' was closed and no host task record was left" >&2
       return 0
     fi
     # A fresh scout has no work to protect, and a refusal here is only the
@@ -6513,7 +6527,13 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   elif [ "$BACKEND" = herdr ]; then
     spawn_lease_herdr_slot
   else
-    spawn_send_text_line "$WT_TARGET" 'treehouse get'
+    # A worker host has no standing GitHub login: treehouse's git fetch gets the
+    # task's token for that one command, or fails rather than prompts.
+    TREEHOUSE_GET_LINE='treehouse get'
+    if [ "$HOST_MODE" -eq 1 ]; then
+      TREEHOUSE_GET_LINE=$(fm_worker_treehouse_get_line "$ID" "${FM_WORKER_GH_TOKEN_FILE:-}") || exit 1
+    fi
+    spawn_send_text_line "$WT_TARGET" "$TREEHOUSE_GET_LINE"
 
     # Wait for the treehouse subshell: the pane's cwd moves from the project to the worktree.
     # Target the stable window id, not the name: if the name is ever lost (e.g. an

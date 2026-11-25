@@ -390,7 +390,95 @@ test_gh_token_prepare_sweeps_only_stale_token_directories() {
   pass "the sweep removes only stale fm-*/gh-token directories and never the new one"
 }
 
+# A stateful fake hc: <dir>/term/<address> holds one terminal's task label.
+make_abort_hc() { # <dir>
+  mkdir -p "$1/bin" "$1/term"
+  cat > "$1/bin/hc" <<'SH'
+#!/usr/bin/env bash
+set -u
+D="${FAKE_HC_DIR:?}"
+{ printf 'HC_SESSION=%s' "${HC_SESSION:-}"; for a in "$@"; do printf '\x1f%s' "$a"; done; printf '\n'; } >> "$D/log"
+case "${1:-}" in
+  ls)
+    [ ! -f "$D/ls.fail" ] || exit 1
+    task=''
+    for a in "$@"; do case "$a" in firstmate.task=*) task=${a#firstmate.task=} ;; esac; done
+    printf '{"terminals":['
+    sep=''
+    for f in "$D"/term/*; do
+      [ -e "$f" ] || continue
+      [ "$(cat "$f")" = "$task" ] || continue
+      printf '%s{"address":"%s"}' "$sep" "$(basename "$f")"
+      sep=,
+    done
+    printf ']}\n'
+    ;;
+  kill) : ;;
+  rm) [ -f "$D/rm.stuck" ] || rm -f "$D/term/${!#}" ;;
+esac
+SH
+  chmod +x "$1/bin/hc"
+}
+
+test_spawn_abort_closes_the_tasks_terminal_and_the_token_directory() {
+  local h d root out tag log rc=0
+  h=$(new_home abort-ok); d="$TMP_ROOT/abort-ok-hc"; root="$TMP_ROOT/abort-ok-shm"
+  make_abort_hc "$d"
+  mkdir -p "$root/fm-t1" "$root/fm-t2"
+  printf 'x' > "$root/fm-t1/gh-token"
+  printf 'fm-t1' > "$d/term/t7"
+  printf 'fm-t2' > "$d/term/t8"
+  out=$(FAKE_HC_DIR="$d" FM_HC_BIN="$d/bin/hc" HC_SESSION=fm-worker FM_WORKER_HOST_TOKEN_ROOT="$root" run_host "$h" spawn-abort t1 2>&1) \
+    || fail "spawn-abort failed: $out"
+  assert_equals "record=absent" "$out" "spawn-abort reports no record"
+  [ ! -e "$d/term/t7" ] || fail "the task's terminal is still there"
+  [ -e "$d/term/t8" ] || fail "another task's terminal was closed"
+  [ ! -e "$root/fm-t1" ] || fail "the token directory is still there"
+  [ -d "$root/fm-t2" ] || fail "another task's token directory was removed"
+  log=$(cat "$d/log")
+  tag=$(FM_HOME="$h" FM_ROOT="$ROOT" bash -c '. "$FM_ROOT/bin/fm-backend-hometag-lib.sh" && fm_backend_hometag')
+  assert_contains "$log" "firstmate.home=$tag" "the lookup is scoped to this home"
+  assert_contains "$log" "HC_SESSION=fm-worker" "the host session is used"
+  out=$(FAKE_HC_DIR="$d" FM_HC_BIN="$d/bin/hc" FM_WORKER_HOST_TOKEN_ROOT="$root" run_host "$h" spawn-abort t1 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "a repeat spawn-abort must succeed: $out"
+  pass "spawn-abort closes only the task's terminal and token directory, and repeats safely"
+}
+
+test_spawn_abort_leaves_a_task_with_a_record_to_teardown() {
+  local h d out
+  h=$(new_home abort-rec); d="$TMP_ROOT/abort-rec-hc"
+  make_abort_hc "$d"
+  printf 'fm-t1' > "$d/term/t7"
+  printf 'hc_terminal=t7\n' > "$h/state/t1.meta"
+  out=$(FAKE_HC_DIR="$d" FM_HC_BIN="$d/bin/hc" run_host "$h" spawn-abort t1 2>&1) || fail "spawn-abort failed: $out"
+  assert_equals "record=present" "$out" "spawn-abort reports the record"
+  [ -e "$d/term/t7" ] || fail "a terminal with a task record was closed"
+  pass "spawn-abort leaves a task that has a record to teardown"
+}
+
+test_spawn_abort_reports_a_terminal_it_cannot_remove() {
+  local h d root out rc=0
+  h=$(new_home abort-stuck); d="$TMP_ROOT/abort-stuck-hc"; root="$TMP_ROOT/abort-stuck-shm"
+  make_abort_hc "$d"
+  mkdir -p "$root/fm-t1"
+  printf 'x' > "$root/fm-t1/gh-token"
+  printf 'fm-t1' > "$d/term/t7"
+  : > "$d/rm.stuck"
+  out=$(FAKE_HC_DIR="$d" FM_HC_BIN="$d/bin/hc" FM_WORKER_HOST_TOKEN_ROOT="$root" run_host "$h" spawn-abort t1 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a terminal that stays must fail the abort"
+  assert_contains "$out" "still present" "the leftover is named"
+  rm -f "$d/rm.stuck"
+  : > "$d/ls.fail"
+  out=$(FAKE_HC_DIR="$d" FM_HC_BIN="$d/bin/hc" FM_WORKER_HOST_TOKEN_ROOT="$root" run_host "$h" spawn-abort t1 2>&1) && fail "an unreadable hc must fail the abort"
+  assert_contains "$out" "hc ls failed" "the unreadable lookup is named"
+  out=$(run_host "$h" spawn-abort 'bad id' 2>&1) && fail "a bad task id must be refused"
+  pass "spawn-abort fails loudly on a terminal it cannot remove, an unreadable hc and a bad id"
+}
+
 fm_test_run test_refusal_without_the_marker test_setup test_doctor test_sync_code test_ensure_project test_ensure_project_uses_the_token_without_exposing_it test_inbox_put test_wait test_bad_wait_arguments \
   test_gh_token_prepare_makes_a_private_memory_file test_gh_token_prepare_refuses_disk_backed_storage \
   test_gh_token_verify_checks_mode_owner_and_content test_gh_token_clear_removes_the_directory \
-  test_gh_token_prepare_sweeps_only_stale_token_directories
+  test_gh_token_prepare_sweeps_only_stale_token_directories \
+  test_spawn_abort_closes_the_tasks_terminal_and_the_token_directory \
+  test_spawn_abort_leaves_a_task_with_a_record_to_teardown \
+  test_spawn_abort_reports_a_terminal_it_cannot_remove

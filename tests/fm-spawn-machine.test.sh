@@ -35,6 +35,20 @@ case "${1:-}" in
   get)
     printf '{"address":"t7","state":"live","labels":{"firstmate.home":"hosttag"}}\n'
     ;;
+  ls)
+    task=''
+    for a in "$@"; do case "$a" in firstmate.task=*) task=${a#firstmate.task=} ;; esac; done
+    printf '{"terminals":['
+    sep=''
+    for f in "$D"/term/*; do
+      [ -e "$f" ] || continue
+      [ "$(cat "$f")" = "$task" ] || continue
+      printf '%s{"address":"%s"}' "$sep" "$(basename "$f")"
+      sep=,
+    done
+    printf ']}\n'
+    ;;
+  rm) rm -f "$D/term/${!#}"; printf '{}\n' ;;
   file)
     if [ "${2:-}" = write ]; then
       path=${!#}
@@ -105,8 +119,15 @@ set -eu
 [ -f "$FM_HOME/.fm-worker-host" ] || { echo "no worker-host marker" >&2; exit 1; }
 printf '%s\n' "$*" >> "$FM_HOME/spawn.args"
 printf 'HC_SESSION=%s FM_HC_SPACE=%s FM_WORKER_GH_TOKEN_FILE=%s\n' "${HC_SESSION:-}" "${FM_HC_SPACE:-}" "${FM_WORKER_GH_TOKEN_FILE:-}" >> "$FM_HOME/spawn.env"
-[ -z "${STUB_SPAWN_FAIL:-}" ] || { echo "stub spawn failed" >&2; exit 1; }
 id=$1
+if [ -n "${STUB_SPAWN_FAIL_TERMINAL:-}" ] || [ -e "$FAKE_HC_DIR/term/t9" ]; then
+  [ ! -e "$FAKE_HC_DIR/term/t9" ] || { echo "error: hc terminal for fm-$id already exists" >&2; exit 1; }
+  mkdir -p "$FAKE_HC_DIR/term"
+  printf 'fm-%s' "$id" > "$FAKE_HC_DIR/term/t9"
+  echo "treehouse get did not enter an isolated worktree within 60s" >&2
+  exit 1
+fi
+[ -z "${STUB_SPAWN_FAIL:-}" ] || { echo "stub spawn failed" >&2; exit 1; }
 [ -s "$FM_HOME/data/$id/brief.md" ] || { echo "no brief on the host" >&2; exit 1; }
 mkdir -p "$FM_HOME/state" "$FM_HOME/wt/$id"
 printf 'hc_terminal=t7\nworktree=%s\nbranch=fm/%s\nkind=stub\n' "$FM_HOME/wt/$id" "$id" > "$FM_HOME/state/$id.meta"
@@ -654,6 +675,44 @@ test_a_failed_token_write_refuses_and_cleans_up() {
   pass "machine spawn: a failed token write refuses the spawn and removes the directory"
 }
 
+test_a_failed_host_spawn_closes_its_terminal_so_the_retry_succeeds() {
+  local out rc=0
+  world abortscout
+  brief mt1
+  fake_gh_logged_in
+  out=$(STUB_SPAWN_FAIL_TERMINAL=1 run_scout mt1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a host spawn that gave up must fail the spawn"
+  assert_contains "$out" "did not enter an isolated worktree" "the host's own error is shown"
+  assert_contains "$(host_execs)" $'\x1fspawn-abort\x1fmt1' "the host is asked to close the task's terminal"
+  assert_contains "$(host_execs | grep spawn-abort)" $'\x1fHC_SESSION=fm-worker\x1f' "the abort runs in the host session"
+  assert_absent "$W_DIR/hc/term/t9" "the host terminal is gone"
+  assert_absent "$W_DIR/shm/fm-mt1" "the token directory is gone"
+  assert_absent "$W_HOME/state/mt1.meta" "no Mac record"
+  assert_contains "$(cat "$W_HOST/teardown.args")" "mt1" "the host task is still torn down"
+  assert_equals "" "$(grep -rl --exclude=gh -- "$FAKE_TOKEN" "$W_DIR" 2>/dev/null || true)" "the token appears nowhere after the failure"
+  # The loopback host rewrites the origin per call, so a kept clone would read
+  # as a different origin on the retry; a real host has no such rewrite.
+  rm -rf "$W_HOST/projects/bqproxyserv"
+  rc=0
+  out=$(run_scout mt1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "the retry of the same task id must not collide with a leftover terminal"$'\n'"$out"
+  assert_not_contains "$out" "already exists" "no collision on the retry"
+  pass "machine spawn: a failed host spawn closes its terminal and the same task id spawns again"
+}
+
+test_a_failed_ship_spawn_closes_its_terminal_and_is_never_force_torn_down() {
+  local out rc=0
+  world abortship
+  brief st1 direct-PR
+  out=$(STUB_SPAWN_FAIL_TERMINAL=1 STUB_TEARDOWN_REFUSE=1 run_spawn st1 "$W_PROJ" --mode direct-PR --yolo off --harness claude --machine agent-host) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a host spawn that gave up must fail the spawn"
+  assert_absent "$W_DIR/hc/term/t9" "the ship's host terminal is closed"
+  assert_not_contains "$(cat "$W_HOST/teardown.args" 2>/dev/null || true)" "--force" "a ship's teardown is never forced"
+  assert_not_contains "$out" "still there" "nothing is left to inspect once the terminal is closed"
+  pass "machine spawn: a failed ship spawn closes its terminal and is never force torn down"
+}
+
+
 fm_test_run \
   test_scout_spawn_end_to_end \
   test_ship_spawn_passes_delivery_flags \
@@ -679,4 +738,6 @@ fm_test_run \
   test_a_disallowed_project_never_reads_the_token \
   test_a_failed_host_spawn_removes_the_token_file \
   test_a_failed_token_write_refuses_and_cleans_up \
-  test_a_failed_clone_removes_the_token_file
+  test_a_failed_clone_removes_the_token_file \
+  test_a_failed_host_spawn_closes_its_terminal_so_the_retry_succeeds \
+  test_a_failed_ship_spawn_closes_its_terminal_and_is_never_force_torn_down
