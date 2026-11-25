@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fm-status-ingest-lib.sh - shared status-stream ingest for the adapters that
 # mirror another machine's status lines into a parent state/<id>.status.
-# Sourced by bin/fm-procevent-remote-reply.sh and bin/fm-procevent-hc-machine.sh.
+# Sourced by bin/fm-procevent-remote-reply.sh.
 #
 # Needs fm-classify-lib.sh sourced first only for callers that stamp their own
 # notes. Every function here is pure file work: no locking (callers hold their

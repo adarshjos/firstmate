@@ -247,8 +247,6 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
-# shellcheck source=bin/fm-hc-machine-lib.sh
-. "$SCRIPT_DIR/fm-hc-machine-lib.sh"
 
 ID=${1:-}
 [ -n "$ID" ] || { echo "usage: fm-crew-state.sh <id>" >&2; exit 2; }
@@ -309,18 +307,10 @@ KIND=$(meta_value kind)
 HARNESS=$(meta_value harness)
 REMOTE_HOST=$(meta_value remote_host)
 [ -n "$KIND" ] || KIND=ship
-# An hc_machine record keeps its terminal and worktree on a remote machine
-# (worktree=<machine>:<path>), so no local worktree exists to probe or to ask
-# no-mistakes about; the terminal is read through hc on the machine address.
-HC_MACHINE_TASK=0
-if fm_hcm_record_is_machine "$META"; then
-  HC_MACHINE_TASK=1
-fi
-
 # A torn-down (or never-created) worktree has no current state to read. A
 # remote secondmate's recorded worktree is a path on ITS host, so the local
 # probe proves nothing for it - the remote arm below reads the true source.
-if [ -z "$REMOTE_HOST" ] && [ "$HC_MACHINE_TASK" = 0 ] && { [ -z "$WT" ] || [ ! -d "$WT" ]; }; then
+if [ -z "$REMOTE_HOST" ] && { [ -z "$WT" ] || [ ! -d "$WT" ]; }; then
   emit unknown none "worktree gone (torn down?)"
 fi
 
@@ -1099,8 +1089,7 @@ runs_list_once() {
 
 # CREW_BRANCH is empty at detached HEAD (a just-spawned crew, or a scout's
 # scratch worktree); with no branch there is no run to attribute to this crew.
-CREW_BRANCH=
-[ "$HC_MACHINE_TASK" = 1 ] || CREW_BRANCH=$(git -C "$WT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+CREW_BRANCH=$(git -C "$WT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
 
 # 0 if the active axi-status run's head field matches this worktree's code
 # identity. Branch match is a precondition (caller). Rule owned by

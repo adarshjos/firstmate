@@ -4,7 +4,6 @@
 # Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
-#        fm-spawn.sh <task-id> <project-dir> (--scout | --mode <mode> --yolo <on|off>) --harness claude --machine <name> [--model <name>] [--effort <level>] [--base-branch <branch>] [--branch-prefix <prefix>]
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
 #   per task at intake (AGENTS.md section 7); data/projects.md holds the captain's
@@ -772,24 +771,6 @@
 # keeps no data/backlog.md. A configured non-markdown adapter remains
 # active without a markdown file; any active automatic backend without
 # compatible tasks-axi refuses before creating lifecycle state.
-# Host mode: a home with the .fm-worker-host marker (bin/fm-worker-host.sh) is a
-#   worker host. Its spawn skips the backlog transition gate and dispatch
-#   resolution (the parent home owns both), refuses --secondmate, and honors the
-#   parent's FM_HC_SPACE through the hc adapter. Without the marker nothing changes.
-# --machine <name> (hc only): place a fresh ship or scout on an hc worker host
-#   (bin/fm-hc-machine-lib.sh, host side bin/fm-worker-host.sh). It takes
-#   <task-id> <project-dir> and --harness claude; it refuses a secondmate,
-#   --relaunch, local-only delivery, --backend other than hc, --role,
-#   --account, the firstmate repository, a project missing from the machine's
-#   allow-list (config/hc-machines), and a project origin that is a local path
-#   or embeds credentials. Order: machine readiness, host doctor, code sync,
-#   project clone, mapped brief push, the host's own fm-spawn.sh through one
-#   `hc exec`, then a proxy task record plus the backlog In-flight move. When
-#   that commit fails the record is rolled back and the host task is torn down;
-#   a ship's refused teardown is never forced, and a scout is force-discarded
-#   only while it has written no report. Success prints the spawned line with
-#   window=<session>:<machine>/<terminal> and worktree=<machine>:<host path>,
-#   then arms the mirror source (bin/fm-procevent-hc-machine.sh).
 # On success prints: spawned <id> harness=<name> kind=<ship|scout|secondmate> [mode=<mode> yolo=<on|off>] window=<backend-target> worktree=<path>
 # A ship task records the explicit mode/yolo it was passed; a secondmate spawn records
 # mode=secondmate, yolo=off, home=, and projects=; a scout records neither, and both the
@@ -1019,8 +1000,6 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-kimi-trust-lib.sh"
 # shellcheck source=bin/fm-control-lib.sh
 . "$SCRIPT_DIR/fm-control-lib.sh"
-# shellcheck source=bin/fm-worker-git-lib.sh
-. "$SCRIPT_DIR/fm-worker-git-lib.sh"
 # shellcheck source=bin/fm-gate-refuse-lib.sh
 . "$SCRIPT_DIR/fm-gate-refuse-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
@@ -1091,8 +1070,6 @@ UPSTREAM_CONSENT_SET=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
-MACHINE_ARG=
-MACHINE_SET=0
 RELAUNCH=0
 # Opt-in only: exact-resume presentation-order lock waits instead of refusing.
 # Absent/unset keeps upstream refuse-on-contention. See header.
@@ -1162,10 +1139,6 @@ for a in "$@"; do
     account)
       ACCOUNT_ARG=$a
       ACCOUNT_SET=1
-      ;;
-    machine)
-      MACHINE_ARG=$a
-      MACHINE_SET=1
       ;;
     *)
       echo "error: internal parser state for --$want_value" >&2
@@ -1257,11 +1230,6 @@ for a in "$@"; do
     ACCOUNT_ARG=${a#--account=}
     ACCOUNT_SET=1
     ;;
-  --machine) want_value=machine ;;
-  --machine=*)
-    MACHINE_ARG=${a#--machine=}
-    MACHINE_SET=1
-    ;;
   *) POS+=("$a") ;;
   esac
 done
@@ -1332,37 +1300,6 @@ fi
   echo "error: --account requires a non-empty value" >&2
   exit 1
 }
-HOST_MODE=0
-if fm_host_mode_active "$FM_HOME"; then
-  HOST_MODE=1
-  [ "$KIND" != secondmate ] || {
-    echo "error: this home is a worker host (.fm-worker-host); it never runs a secondmate" >&2
-    exit 1
-  }
-fi
-
-# --machine places a ship or scout on an hc worker host (bin/fm-hc-machine-lib.sh).
-# Every refusal here costs nothing: no lock, host call or record exists yet.
-if [ "$MACHINE_SET" -eq 1 ]; then
-  [ -n "$MACHINE_ARG" ] || { echo "error: --machine requires a non-empty machine name" >&2; exit 1; }
-  [ "$HOST_MODE" -eq 0 ] || { echo "error: this home is a worker host (.fm-worker-host); it never forwards a task to another machine" >&2; exit 1; }
-  [ "$KIND" != secondmate ] || { echo "error: a secondmate never runs on a machine; --machine places ships and scouts only" >&2; exit 1; }
-  [ "$RELAUNCH" -eq 0 ] || { echo "error: --machine cannot be combined with --relaunch; a machine task is not relaunched from this home" >&2; exit 1; }
-  [ "$MODE" != local-only ] || { echo "error: --machine does not support local-only delivery; landing needs the branch in this home's local copy" >&2; exit 1; }
-  [ "$HARNESS_ARG" = claude ] || { echo "error: --machine runs the claude harness only; pass --harness claude" >&2; exit 1; }
-  { [ "$BACKEND_SET" -eq 0 ] || [ "$BACKEND_ARG" = hc ]; } || { echo "error: --machine needs the hc backend; --backend $BACKEND_ARG conflicts" >&2; exit 1; }
-  [ -z "$STAGE_ROLE" ] || { echo "error: --role is not supported with --machine" >&2; exit 1; }
-  [ "$ACCOUNT_SET" -eq 0 ] || { echo "error: --account is not supported with --machine; the host holds its own login" >&2; exit 1; }
-  [ "$HERMES_PROFILE_SET" -eq 0 ] || { echo "error: --hermes-profile is not supported with --machine" >&2; exit 1; }
-  [ "$UPSTREAM_CONSENT_SET" -eq 0 ] || { echo "error: --upstream-consent is not supported with --machine" >&2; exit 1; }
-  [ "$HERDR_RESUME_LOCK_WAIT" -eq 0 ] || { echo "error: --herdr-resume-lock-wait is not supported with --machine" >&2; exit 1; }
-  case "$MACHINE_ARG" in -* | *[!A-Za-z0-9._-]*) echo "error: refusing hc machine name '$MACHINE_ARG'" >&2; exit 1 ;; esac
-  for machine_pos in "${POS[@]+"${POS[@]}"}"; do
-    case "$machine_pos" in *=*) echo "error: --machine places one task; batch dispatch is not supported" >&2; exit 1 ;; esac
-  done
-  [ "${#POS[@]}" -eq 2 ] || { echo "error: --machine takes <task-id> <project-dir> and no launch positional" >&2; exit 1; }
-fi
-
 # A secondmate, local or remote, launches on its own per-mate pin, so --account
 # is refused here, before the remote route could ignore it.
 [ "$ACCOUNT_SET" -eq 0 ] || [ "$KIND" != secondmate ] || {
@@ -1828,218 +1765,6 @@ spawn_remote_secondmate() {
   [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$id" secondmate "" "$harness" "${model#-}" "$home" || true
   echo "spawned $id harness=$harness kind=secondmate mode=secondmate yolo=off window=remote:$id worktree=$home remote=$host backend=$remote_backend"
   return 0
-}
-
-# spawn_machine_task: place this fresh ship or scout on an hc worker host
-# (design: data/hc-remote-design/report.md sections 4 and 6; helpers:
-# bin/fm-hc-machine-lib.sh). The host runs its own fm-spawn.sh; this home keeps
-# a proxy record and the backlog row. Flag-level refusals ran at parse time.
-# Exits instead of returning, because the EXIT trap releases the locks and
-# rolls back a record whose backlog commit is still pending.
-spawn_machine_task() {
-  local machine=$MACHINE_ARG session hsession host_home project origin space code
-  local host_out host_meta host_row term wt host_branch host_tag label_json brief_mode
-  local -a host_args
-  # shellcheck source=bin/fm-hc-machine-lib.sh
-  . "$SCRIPT_DIR/fm-hc-machine-lib.sh"
-  ID=${POS[0]}
-  PROJ=${POS[1]}
-  case "$PROJ" in projects/*) PROJ="$PROJECTS/${PROJ#projects/}" ;; esac
-  PROJ_ABS=$(cd "$PROJ" 2>/dev/null && pwd -P) || {
-    echo "error: project directory '$PROJ' does not exist" >&2
-    exit 1
-  }
-  git -C "$PROJ_ABS" rev-parse --git-dir >/dev/null 2>&1 || {
-    echo "error: '$PROJ_ABS' is not a git repository" >&2
-    exit 1
-  }
-  if fm_role_self_repo "$PROJ_ABS" "$FM_ROOT"; then
-    echo "error: --machine never runs the firstmate repository; its changes ship from this home" >&2
-    exit 1
-  fi
-  project=${PROJ_ABS##*/}
-  fm_hcm_project_allowed "$machine" "$project" || exit 1
-  host_home=$(fm_hcm_host_home "$machine") || exit 1
-  hsession=$(fm_hcm_host_session "$machine") || exit 1
-  origin=$(fm_hcm_project_origin "$PROJ_ABS") || exit 1
-  BRIEF="$DATA/$ID/brief.md"
-  [ -f "$BRIEF" ] || {
-    echo "error: no brief at $BRIEF; write it with bin/fm-brief.sh before spawning" >&2
-    exit 1
-  }
-  if [ "$KIND" = ship ]; then
-    brief_mode=$(sed -n 's/^Delivery contract: mode=\([^ ]*\).*$/\1/p' "$BRIEF" | head -n 1)
-    if [ -n "$brief_mode" ] && [ "$brief_mode" != "$MODE" ]; then
-      echo "error: Delivery contract mismatch for $ID: the brief says mode=$brief_mode but this spawn passed --mode $MODE" >&2
-      exit 1
-    fi
-  fi
-  if [ -f "$CONFIG/crew-dispatch.json" ] && [ -z "$DISPATCH_OVERRIDE" ] && [ ! -e "$DATA/$ID/dispatch-resolution.json" ]; then
-    echo "error: config/crew-dispatch.json is active and task $ID has no recorded dispatch resolution; run bin/fm-dispatch-resolve.sh $BRIEF --project <name> first, or pass --dispatch-override <reason>" >&2
-    exit 1
-  fi
-  if [ -e "$STATE/$ID.meta" ] || [ -L "$STATE/$ID.meta" ]; then
-    echo "error: task $ID already has a record in this home" >&2
-    exit 1
-  fi
-  session=$(fm_backend_hc_session)
-  fm_backend_hc_atom_valid "$session" || {
-    echo "error: refusing hc session '$session'" >&2
-    exit 1
-  }
-  BACKLOG_TRANSITION=0
-  if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
-    BACKLOG_TRANSITION=1
-    if ! fm_backlog_row_probe "$DATA" "$ID"; then
-      if [ "$FM_BACKLOG_ROW_RESULT" = not_found ]; then
-        echo "error: task $ID has no backlog item in this home, so dispatching it would leave a worker no record owns; add it first (bin/fm-tasks-axi.sh add $ID '<title>' --kind $KIND) and re-run" >&2
-      else
-        echo "error: task $ID's backlog item could not be read before dispatch ($FM_BACKLOG_ROW_ERROR)" >&2
-      fi
-      exit 1
-    fi
-    fm_backlog_row_dispatchable "$FM_BACKLOG_ROW_STATE" || {
-      echo "error: this home's backlog item $ID is not dispatchable in state $FM_BACKLOG_ROW_STATE; refusing before any host call" >&2
-      exit 1
-    }
-  else
-    [ "$?" -ne 2 ] || {
-      echo "error: task $ID cannot be dispatched because its backlog data directory is inaccessible: $DATA ($FM_BACKLOG_TRANSITION_ERROR)" >&2
-      exit 1
-    }
-  fi
-  SPAWN_TASK_LOCK="$STATE/.spawn-$ID.lock"
-  if ! fm_lock_try_acquire "$SPAWN_TASK_LOCK"; then
-    echo "error: another spawn is already creating task $ID" >&2
-    exit 1
-  fi
-  SPAWN_TASK_LOCK_HELD=1
-  code=${FM_HCM_CODE_ROOT:-$FM_ROOT}
-  FM_HCM_GH_TOKEN_FILE=
-  fm_hcm_stage "$session" "$machine" "$host_home" "$code" "$project" "$origin" "$FM_HOME" "$ID" "$BRIEF" || exit 1
-  space="fm-$(fm_backend_hometag)"
-  host_args=("$ID" "$host_home/projects/$project")
-  if [ "$KIND" = scout ]; then
-    host_args+=(--scout)
-  else
-    host_args+=(--mode "$MODE" --yolo "$YOLO" --branch-prefix "$BRANCH_PREFIX")
-  fi
-  [ -z "$BASE_BRANCH" ] || host_args+=(--base-branch "$BASE_BRANCH")
-  host_args+=(--harness claude)
-  [ -z "$MODEL" ] || host_args+=(--model "$MODEL")
-  [ -z "$EFFORT" ] || host_args+=(--effort "$EFFORT")
-  host_args+=(--dispatch-override "${DISPATCH_OVERRIDE:-resolved by parent home}")
-  spawn_machine_cleanup_host() {  # <why>
-    local cleanup_out has_report=0 abort_out='' abort_clean=0
-    [ -z "$FM_HCM_GH_TOKEN_FILE" ] || fm_hcm_gh_token_clear "$session" "$machine" "$host_home" "$ID" || true
-    # A host spawn that gave up leaves its terminal and no task record, which
-    # the teardown below cannot see, and a retry would collide with the terminal.
-    if abort_out=$(fm_hcm_host_abort "$session" "$machine" "$host_home" "$hsession" "$ID" 2>&1) &&
-      [ "$abort_out" = "record=absent" ]; then
-      abort_clean=1
-    elif [ "$abort_out" != "record=present" ]; then
-      echo "warning: could not close the host terminal for $ID on '$machine': ${abort_out##*$'\n'}" >&2
-    fi
-    if cleanup_out=$(fm_hcm_host_teardown "$session" "$machine" "$host_home" "$hsession" "$ID" 2>&1); then
-      echo "error: $1; the host task for $ID on '$machine' was cleaned up" >&2
-      return 0
-    fi
-    if [ "$abort_clean" = 1 ]; then
-      echo "error: $1; the host terminal for $ID on '$machine' was closed and no host task record was left" >&2
-      return 0
-    fi
-    # A fresh scout has no work to protect, and a refusal here is only the
-    # missing-report gate. A scout that already wrote a report is kept.
-    fm_hcm_host_has_report "$session" "$machine" "$host_home" "$ID" || has_report=$?
-    if [ "$KIND" = scout ] && [ "$has_report" = 1 ] &&
-      cleanup_out=$(fm_hcm_host_teardown "$session" "$machine" "$host_home" "$hsession" "$ID" --force 2>&1); then
-      echo "error: $1; the scratch host task for $ID on '$machine' was discarded" >&2
-      return 0
-    fi
-    echo "error: $1; the host task for $ID on '$machine' is still there (cleanup refused: ${cleanup_out##*$'\n'}); inspect it on the host, then tear it down" >&2
-    return 1
-  }
-  if ! host_out=$(fm_hcm_host_spawn "$session" "$machine" "$host_home" "$hsession" "$space" "${host_args[@]}"); then
-    printf '%s\n' "$host_out" >&2
-    spawn_machine_cleanup_host "the spawn of $ID on machine '$machine' failed and may have left host state; no record was written here" || true
-    exit 1
-  fi
-  if ! host_meta=$(fm_hcm_host_record "$session" "$machine" "$host_home" "$hsession" "$ID") ||
-    ! host_row=$(printf '%s\n' "$host_meta" | fm_hcm_parse_host_record); then
-    spawn_machine_cleanup_host "the host spawn of $ID left no usable task record" || true
-    exit 1
-  fi
-  term=${host_row%%|*}
-  wt=${host_row#*|}
-  host_branch=$(printf '%s\n' "$host_meta" | sed -n 's/^branch=//p' | head -n 1)
-  if ! label_json=$(fm_backend_hc_cli "$session" get "$machine/$term") ||
-    ! host_tag=$(printf '%s' "$label_json" | jq -r '.labels["firstmate.home"] // empty') || [ -z "$host_tag" ]; then
-    spawn_machine_cleanup_host "terminal $machine/$term could not be read back from hc" || true
-    exit 1
-  fi
-  if ! BUSY_GEN=$("$FM_ROOT/bin/fm-busy-event.sh" arm "$STATE" "$ID"); then
-    BUSY_GEN=
-    spawn_machine_cleanup_host "the busy-state contract for $ID could not be armed" || true
-    exit 1
-  fi
-  SPAWN_GEN="s$(date +%s).${BASHPID:-$$}.$RANDOM"
-  SPAWN_META_LOCK=$(fm_meta_lock_path "$STATE/$ID.meta") || exit 1
-  fm_lock_acquire_wait "$SPAWN_META_LOCK"
-  SPAWN_META_LOCK_HELD=1
-  SPAWN_META_TMP="$STATE/.$ID.meta.spawn.${BASHPID:-$$}"
-  (
-    fm_hcm_record_fields "$session" "$machine" "$term" "$host_home" "$host_tag" "$wt" || exit 1
-    echo "endpoint_task_id=$ID"
-    echo "project=$PROJ_ABS"
-    echo "harness=claude"
-    echo "kind=$KIND"
-    [ -z "$MODE" ] || echo "mode=$MODE"
-    [ -z "$YOLO" ] || echo "yolo=$YOLO"
-    [ -z "$host_branch" ] || echo "branch=$host_branch"
-    echo "tasktmp="
-    [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
-    echo "model=${MODEL:-default}"
-    echo "effort=${EFFORT:-default}"
-    [ -z "$DISPATCH_OVERRIDE" ] || printf 'dispatch_override=%s\n' "$DISPATCH_OVERRIDE"
-    [ -z "$BUSY_GEN" ] || echo "busy_gen=$BUSY_GEN"
-    echo "spawn_gen=$SPAWN_GEN"
-  ) >"$SPAWN_META_TMP" || {
-    spawn_machine_cleanup_host "the task record for $ID could not be prepared" || true
-    "$FM_ROOT/bin/fm-busy-event.sh" retire "$STATE" "$ID" --gen "$BUSY_GEN" >/dev/null 2>&1 || true
-    exit 1
-  }
-  if ! fm_backlog_atomic_transition publish "$SPAWN_META_TMP" "$STATE/$ID.meta" "task record" "$STATE"; then
-    echo "error: task record for $ID could not be published ($FM_BACKLOG_TRANSITION_ERROR)" >&2
-    spawn_machine_cleanup_host "the task record for $ID could not be published" || true
-    "$FM_ROOT/bin/fm-busy-event.sh" retire "$STATE" "$ID" --gen "$BUSY_GEN" >/dev/null 2>&1 || true
-    exit 1
-  fi
-  SPAWN_META_TMP=
-  SPAWN_FRESH_COMMIT_PENDING=1
-  FM_TASKS_AXI_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-30}
-  if [ "$BACKLOG_TRANSITION" != 1 ] || fm_backlog_atomic_transition dispatch "$STATE/$ID.meta" "$DATA" "$ID" "$STATE"; then
-    SPAWN_FRESH_COMMIT_PENDING=0
-  else
-    SPAWN_BACKLOG_COMMIT_STATUS=$?
-    if spawn_fresh_commit_rollback; then
-      spawn_machine_cleanup_host "task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its record was removed" || true
-    else
-      echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR), and failed-dispatch cleanup is incomplete; the provisional record may remain at $STATE/$ID.meta; the host task on '$machine' was left in place" >&2
-    fi
-    exit "$SPAWN_BACKLOG_COMMIT_STATUS"
-  fi
-  fm_lock_release "$SPAWN_META_LOCK" || true
-  SPAWN_META_LOCK_HELD=0
-  fm_lock_release "$SPAWN_TASK_SET_LOCK" || true
-  SPAWN_TASK_SET_LOCK_HELD=0
-  [ -n "${FM_SPAWN_SKIP_HOME_SUMMARY:-}" ] || "$SCRIPT_DIR/fm-home-summary-refresh.sh" --detached || true
-  if ! "$SCRIPT_DIR/fm-procevent-hc-machine.sh" arm "$ID" >/dev/null; then
-    echo "error: $ID launched on '$machine', but its mirror source could not be armed; the record is kept" >&2
-    exit 1
-  fi
-  [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "$project" claude "${MODEL:-default}" "$machine:$wt" || true
-  echo "spawned $ID harness=claude kind=$KIND${MODE:+ mode=$MODE}${YOLO:+ yolo=$YOLO} window=$session:$machine/$term worktree=$machine:$wt machine=$machine"
-  exit 0
 }
 
 BACKEND=
@@ -2733,9 +2458,6 @@ if [ "$KIND" = secondmate ]; then
     remote_spawn_rc=$?
   fi
   [ "$remote_spawn_rc" -eq 3 ] || exit "$remote_spawn_rc"
-fi
-if [ "$MACHINE_SET" -eq 1 ]; then
-  spawn_machine_task
 fi
 # Backend selection (data/fm-backend-design-d7): explicit --backend, else
 # FM_BACKEND env, else config/backend, else runtime auto-detection, else
@@ -3635,7 +3357,7 @@ launch_matches_profile() {
     && { [ -z "$3" ] || [ "${EFFORT:-}" = "$3" ]; }
 }
 # --role names the policy profile, so the role check below replaces the dispatch record.
-if [ "$HOST_MODE" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -z "$STAGE_ROLE" ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
+if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -z "$STAGE_ROLE" ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
   if [ ! -e "$DISPATCH_RECORD" ]; then
     echo "error: config/crew-dispatch.json is active and task $ID has no recorded dispatch resolution; run bin/fm-dispatch-resolve.sh $DATA/$ID/brief.md --project <name> first" >&2
     exit 1
@@ -5334,7 +5056,7 @@ herdr_projection_existing_meta_allows_flat() { # <meta>
 # a live pane. The authoritative mutation still runs under the meta lock below.
 BACKLOG_TRANSITION=0
 BACKLOG_ROW_STATE=
-if [ "$HOST_MODE" -eq 0 ] && fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
+if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
   BACKLOG_TRANSITION=1
   if fm_backlog_row_probe "$DATA" "$ID"; then
     BACKLOG_ROW_STATE=$FM_BACKLOG_ROW_STATE
@@ -5357,7 +5079,7 @@ if [ "$HOST_MODE" -eq 0 ] && fm_backlog_transition_applies "$CONFIG" "$DATA" "$K
   fi
 else
   BACKLOG_GATE_STATUS=$?
-  if [ "$HOST_MODE" -eq 0 ] && [ "$BACKLOG_GATE_STATUS" -eq 2 ]; then
+  if [ "$BACKLOG_GATE_STATUS" -eq 2 ]; then
     echo "error: task $ID cannot be dispatched because its backlog data directory is inaccessible: $DATA ($FM_BACKLOG_TRANSITION_ERROR)" >&2
     exit 1
   fi
@@ -6527,13 +6249,7 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   elif [ "$BACKEND" = herdr ]; then
     spawn_lease_herdr_slot
   else
-    # A worker host has no standing GitHub login: treehouse's git fetch gets the
-    # task's token for that one command, or fails rather than prompts.
-    TREEHOUSE_GET_LINE='treehouse get'
-    if [ "$HOST_MODE" -eq 1 ]; then
-      TREEHOUSE_GET_LINE=$(fm_worker_treehouse_get_line "$ID" "${FM_WORKER_GH_TOKEN_FILE:-}") || exit 1
-    fi
-    spawn_send_text_line "$WT_TARGET" "$TREEHOUSE_GET_LINE"
+    spawn_send_text_line "$WT_TARGET" 'treehouse get'
 
     # Wait for the treehouse subshell: the pane's cwd moves from the project to the worktree.
     # Target the stable window id, not the name: if the name is ever lost (e.g. an
@@ -7694,27 +7410,6 @@ elif [ "$KEEP_AI_TRAILERS" = 0 ]; then
   GIT_HOOKS_INSTALLED=1
 fi
 
-# A machine spawn hands the host a memory-only token file
-# (FM_WORKER_GH_TOKEN_FILE, bin/fm-hc-machine-lib.sh). The launch reads it into
-# GH_TOKEN, and gh answers git's credential requests for this worktree only.
-GH_TOKEN_FILE=
-if [ "$HOST_MODE" -eq 1 ] && [ -n "${FM_WORKER_GH_TOKEN_FILE:-}" ]; then
-  case "$FM_WORKER_GH_TOKEN_FILE" in
-    /*/fm-"$ID"/gh-token) ;;
-    *) echo "error: refusing token file '$FM_WORKER_GH_TOKEN_FILE' for task $ID" >&2; exit 1 ;;
-  esac
-  if [ -L "$FM_WORKER_GH_TOKEN_FILE" ] || [ ! -s "$FM_WORKER_GH_TOKEN_FILE" ]; then
-    echo "error: the GitHub token file for $ID is missing or empty" >&2
-    exit 1
-  fi
-  if ! { git -C "$WT" config extensions.worktreeConfig true &&
-    git -C "$WT" config --worktree credential.https://github.com.helper '!gh auth git-credential'; }; then
-    echo "error: could not set the GitHub credential helper for $ID's worktree" >&2
-    exit 1
-  fi
-  GH_TOKEN_FILE=$FM_WORKER_GH_TOKEN_FILE
-fi
-
 # Delivery posture recorded in meta so fm-teardown's safety check and the
 # validate/merge stages can branch on it. A ship task carries the explicit
 # per-task decision validated above; a secondmate's posture is fixed; a scout
@@ -8214,9 +7909,6 @@ if [ "$KIND" = secondmate ]; then
 else
   # A ship or scout works for the active home itself.
   LAUNCH="export FM_HOME=$(shell_quote "$FM_HOME"); $LAUNCH"
-  if [ -n "$GH_TOKEN_FILE" ]; then
-    LAUNCH="GH_TOKEN=\$(command cat $(shell_quote "$GH_TOKEN_FILE")) && export GH_TOKEN || { echo 'error: cannot read the GitHub token file; refusing worker launch' >&2; return 1 2>/dev/null || exit 1; }; $LAUNCH"
-  fi
 fi
 # Implement the launch-delivery contract in this script's header. The full
 # home-identity hash isolates equal task ids across homes, and the spawn token in

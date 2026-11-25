@@ -284,13 +284,6 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
   fi
 }
 
-# A worker host (bin/fm-worker-host.sh) carries .fm-worker-host in its home. The
-# parent home owns the backlog, dispatch and secondmates, so spawn and teardown
-# there skip the transition gate and dispatch resolution and refuse secondmates.
-fm_host_mode_active() {  # <firstmate-home>
-  [ -f "${1:?home}/.fm-worker-host" ]
-}
-
 fm_backlog_transition_applies() {  # <config-dir> <data-dir> <kind>
   local config=$1 data authorized_data=$2 kind=$3 file root backend authorized_root
   FM_BACKLOG_TRANSITION_SKIP=

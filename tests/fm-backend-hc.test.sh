@@ -18,10 +18,8 @@ TMP_ROOT=$(fm_test_tmproot fm-backend-hc-tests)
 # 3 = not_found when no file exists), `ls` from <dir>/ls.json, `run` with
 # <dir>/run.json, `schema` with the methods and error kinds the adapter needs
 # (FAKE_HC_SCHEMA_DROP_METHOD / _DROP_KIND remove one, _FAIL / _BAD break it),
-# `interrupt` with <dir>/interrupt.json (exit from interrupt.exit), `machine ls`
-# from <dir>/machine.json, `exec` from <dir>/exec.out (exit <dir>/exec.exit),
-# and removes <address>.json on `rm` unless <dir>/rm-sticks exists. A '/' in a
-# machine address becomes '+' in the file name. Every call is logged with its HC_SESSION and HC_SOCKET.
+# `interrupt` with <dir>/interrupt.json (exit from interrupt.exit), and removes <address>.json on `rm` unless <dir>/rm-sticks
+# exists. Every call is logged with its HC_SESSION and HC_SOCKET.
 make_hc_fakebin() {  # <dir> -> echoes fakebin dir
   local fb="$1/fakebin"
   mkdir -p "$fb"
@@ -37,7 +35,6 @@ D="${FAKE_HC_DIR:?}"
 cmd=${1:-}
 last=""
 for a in "$@"; do last=$a; done
-key=${last//\//+}
 case "$cmd" in
   --version) printf 'hc %s\n' "${FAKE_HC_VERSION:-0.1.14}" ;;
   server) printf '{"live":0}\n' ;;
@@ -60,15 +57,10 @@ case "$cmd" in
     ;;
   ls) cat "$D/ls.json" 2>/dev/null || printf '{"terminals":[]}\n' ;;
   run) cat "$D/run.json" ;;
-  machine) cat "$D/machine.json" 2>/dev/null || printf '{"machines":[]}\n' ;;
-  exec)
-    cat "$D/exec.out" 2>/dev/null
-    exit "$(cat "$D/exec.exit" 2>/dev/null || echo 0)"
-    ;;
   get)
-    [ -f "$D/$key.exit" ] && exit "$(cat "$D/$key.exit")"
-    [ -f "$D/$key.json" ] || { printf '{"error":{"kind":"not_found"}}\n' >&2; exit 3; }
-    cat "$D/$key.json"
+    [ -f "$D/$last.exit" ] && exit "$(cat "$D/$last.exit")"
+    [ -f "$D/$last.json" ] || { printf '{"error":{"kind":"not_found"}}\n' >&2; exit 3; }
+    cat "$D/$last.json"
     ;;
   schema)
     [ -n "${FAKE_HC_SCHEMA_FAIL:-}" ] && exit 1
@@ -85,7 +77,7 @@ case "$cmd" in
     [ -f "$D/interrupt.exit" ] && exit "$(cat "$D/interrupt.exit")"
     cat "$D/interrupt.json" 2>/dev/null || printf '{"key":"esc","outcome":"stopped"}\n'
     ;;
-  rm) [ -e "$D/rm-sticks" ] || rm -f "$D/$key.json"; printf '{}\n' ;;
+  rm) [ -e "$D/rm-sticks" ] || rm -f "$D/$last.json"; printf '{}\n' ;;
   read) printf 'screen of %s\n' "$last" ;;
   send)
     if [ -f "$D/send.exit" ]; then
@@ -886,162 +878,6 @@ test_kill_waits_for_the_exit_when_the_core_supports_it() {
   pass "hc: kill waits for the exit before removing the terminal"
 }
 
-test_machine_address_shape_is_validated() {
-  setup_case maddr
-  # shellcheck disable=SC2016 # the inner shell expands it
-  out=$(hc_shell 'for a in t7 agent-host/t7 a.b_c-1/tz9 /t7 agent-host/ agent-host/x7 agent-host/t7/t8 -x/t7 "a b/t7"; do
-      if fm_backend_hc_address_valid "$a"; then printf "%s=ok " "$a"; else printf "%s=no " "$a"; fi; done')
-  assert_equals "$out" "t7=ok agent-host/t7=ok a.b_c-1/tz9=ok /t7=no agent-host/=no agent-host/x7=no agent-host/t7/t8=no -x/t7=no a b/t7=no "     "only <machine>/t<id> or t<id> is an address"
-  # shellcheck disable=SC2016 # the inner shell expands it
-  out=$(hc_shell 'fm_backend_hc_parse_target fmtest:agent-host/t7 && echo "$FM_BACKEND_HC_SESSION|$FM_BACKEND_HC_ADDRESS"')
-  assert_equals "$out" "fmtest|agent-host/t7" "a machine target splits into session and machine address"
-  expect_refused hc_shell 'fm_backend_hc_parse_target fmtest:agent-host/t7:x'
-  pass "hc: machine addresses are accepted in exactly the <machine>/t<id> shape"
-}
-
-test_machine_endpoint_metadata_validates() {
-  local meta out
-  setup_case mmeta
-  meta="$D/a1.meta"
-  printf 'window=fmtest:agent-host/t4\nendpoint_task_id=a1\nworktree=/wt\nproject=/p\nbackend=hc\nhc_session=fmtest\nhc_terminal=agent-host/t4\n' > "$meta"
-  out=$(bash -c '. "'"$FM_TEST_ROOT"'/bin/fm-backend.sh"; fm_backend_validate_task_endpoint "'"$meta"'" a1 && echo "$FM_BACKEND_VALIDATED_BACKEND $FM_BACKEND_VALIDATED_TARGET"')
-  assert_equals "$out" "hc fmtest:agent-host/t4" "a machine hc record validates to its target"
-  printf 'window=fmtest:agent-host/t4\nendpoint_task_id=a1\nworktree=/wt\nproject=/p\nbackend=hc\nhc_session=fmtest\nhc_terminal=agent-host/x4\n' > "$meta"
-  expect_refused bash -c '. "'"$FM_TEST_ROOT"'/bin/fm-backend.sh"; fm_backend_validate_task_endpoint "'"$meta"'" a1 2>/dev/null'
-  printf 'window=fmtest:a/b/t4\nendpoint_task_id=a1\nworktree=/wt\nproject=/p\nbackend=hc\nhc_session=fmtest\nhc_terminal=a/b/t4\n' > "$meta"
-  expect_refused bash -c '. "'"$FM_TEST_ROOT"'/bin/fm-backend.sh"; fm_backend_validate_task_endpoint "'"$meta"'" a1 2>/dev/null'
-  pass "hc: endpoint validation accepts a machine terminal and refuses a malformed one"
-}
-
-test_machine_terminal_capture_send_keys_and_kill() {
-  local tag out log
-  setup_case mops
-  tag=$(hometag_of)
-  write_terminal "$D" t7 live fm-a1 "$tag" zsh /bin/zsh
-  cp "$D/t7.json" "$D/agent-host+t7.json"
-  out=$(hc_shell 'fm_backend_capture hc fmtest:agent-host/t7 40 fm-a1; fm_backend_hc_current_path fmtest:agent-host/t7 fm-a1')
-  assert_contains "$out" "screen of agent-host/t7" "capture reads the machine terminal"
-  assert_contains "$out" "/live" "current_path reads the machine terminal's cwd"
-  hc_shell 'fm_backend_send_key hc fmtest:agent-host/t7 Escape fm-a1' || fail "keys must reach a machine terminal"
-  hc_shell 'fm_backend_hc_send_text_line fmtest:agent-host/t7 hello fm-a1' || fail "send must reach a machine terminal"
-  out=$(hc_shell 'fm_backend_hc_send_text_submit fmtest:agent-host/t7 "go" 3 0.4 0 fm-a1')
-  assert_equals "$out" empty "send --wait confirms a machine terminal's turn"
-  log=$(cat "$D/log")
-  assert_contains "$log" $'read\x1f--lines\x1f40\x1fagent-host/t7' "read names the machine address"
-  assert_contains "$log" $'keys\x1f--json\x1fagent-host/t7\x1f--\x1fesc' "keys name the machine address"
-  assert_contains "$log" $'send\x1f--json\x1fagent-host/t7\x1f--\x1fhello' "send names the machine address"
-  hc_shell 'fm_backend_kill hc fmtest:agent-host/t7 "" fm-a1' || fail "kill of an own machine terminal must succeed"
-  log=$(cat "$D/log")
-  assert_contains "$log" $'kill\x1f--json\x1fagent-host/t7' "kill names the machine address"
-  assert_contains "$log" $'rm\x1f--json\x1fagent-host/t7' "rm names the machine address"
-  [ ! -f "$D/agent-host+t7.json" ] || fail "the machine terminal must be removed"
-  write_terminal "$D" t8 live fm-other "$tag" zsh /bin/zsh
-  cp "$D/t8.json" "$D/agent-host+t8.json"
-  expect_refused hc_shell 'fm_backend_send_key hc fmtest:agent-host/t8 Enter fm-a1'
-  expect_refused hc_shell 'fm_backend_kill hc fmtest:agent-host/t8 "" fm-a1'
-  pass "hc: capture, send, keys and kill work on <machine>/t<id> and keep the label guard"
-}
-
-test_machine_agent_state_probes_the_machine_group() {
-  local tag out log
-  setup_case mstate
-  tag=$(hometag_of)
-  # A launcher shell (pid 500, group 500) that waits on a harness child.
-  write_terminal "$D" t1 live fm-a1 "$tag" bash bash
-  jq '.foreground.pid = 500' "$D/t1.json" > "$D/agent-host+t1.json"
-  printf '  500   500 bash            bash -l\n  501   500 claude          claude --resume\n  900   900 sleep           sleep 9\n' > "$D/exec.out"
-  out=$(hc_shell 'fm_backend_agent_state hc fmtest:agent-host/t1')
-  assert_equals "$out" alive "a harness in the machine group makes the terminal alive"
-  log=$(grep $'\x1fexec\x1f' "$D/log")
-  assert_contains "$log" $'exec\x1f--on\x1fagent-host' "the group probe runs on the machine"
-  assert_contains "$log" "ps" "the group probe runs ps"
-  # Same ps table, but the group has no harness: a shell launcher is dead.
-  printf '  500   500 bash            bash -l\n  900   900 claude          claude\n' > "$D/exec.out"
-  out=$(hc_shell 'fm_backend_agent_state hc fmtest:agent-host/t1')
-  assert_equals "$out" dead "a harness in another group does not keep a shell launcher alive"
-  # An unreachable machine proves nothing about the group.
-  printf '1\n' > "$D/exec.exit"
-  out=$(hc_shell 'fm_backend_agent_state hc fmtest:agent-host/t1')
-  assert_equals "$out" unreadable "an unreadable remote probe is not a finding, so the state is unreadable"
-  rm -f "$D/exec.exit"
-  write_terminal "$D" t2 live fm-a1 "$tag" node node
-  jq '.foreground.pid = 1' "$D/t2.json" > "$D/agent-host+t2.json"
-  printf '    1     1 node            node server.js\n' > "$D/exec.out"
-  out=$(hc_shell 'fm_backend_agent_state hc fmtest:agent-host/t2')
-  assert_equals "$out" ambiguous "a non-shell non-harness stays ambiguous on a machine"
-  write_terminal "$D" t3 live fm-a1 "$tag" 2.1.312 claude
-  jq '.foreground.pid = 1' "$D/t3.json" > "$D/agent-host+t3.json"
-  out=$(hc_shell 'fm_backend_agent_state hc fmtest:agent-host/t3')
-  assert_equals "$out" alive "a harness foreground on a machine is alive without any probe"
-  pass "hc: agent_state on a machine terminal probes the group on the machine and never reads a local pid"
-}
-
-test_machine_agent_state_does_not_read_a_local_process() {
-  local tag out wrapper
-  setup_case mlocal
-  tag=$(hometag_of)
-  # A real local process group holding a harness-named child. If the adapter
-  # fed a machine pid to the local ps, this group would read as alive.
-  set -m
-  bash -c '(exec -a claude sleep 30); :' &
-  wrapper=$!
-  set +m
-  write_terminal "$D" t9 live fm-a1 "$tag" bash bash
-  jq --argjson p "$wrapper" '.foreground.pid = $p' "$D/t9.json" > "$D/agent-host+t9.json"
-  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -g "$wrapper" -f '^claude' >/dev/null && break; sleep 0.1; done
-  printf '  %s   %s bash            bash\n' "$wrapper" "$wrapper" > "$D/exec.out"
-  out=$(hc_shell 'fm_backend_agent_state hc fmtest:agent-host/t9')
-  kill -- "-$wrapper" 2>/dev/null || true
-  wait "$wrapper" 2>/dev/null || true
-  assert_equals "$out" dead "a machine terminal is judged from the machine's ps table, not a local pid"
-  pass "hc: a machine terminal's pid is never looked up in the local process table"
-}
-
-machine_json() {  # <state> <version> <linger>
-  jq -n --arg s "$1" --arg v "$2" --argjson l "$3" \
-    '{machines: [{name: "agent-host", state: $s, version: $v, keeps_running_after_logout: $l}]}' > "$D/machine.json"
-}
-
-test_machine_readiness_names_each_failure() {
-  local out rc
-  setup_case mready
-  machine_json connected 0.1.22 true
-  hc_shell 'fm_backend_hc_machine_ready fmtest agent-host' || fail "a connected 0.1.22 machine with linger is ready"
-  machine_json connected 0.2.0 true
-  hc_shell 'fm_backend_hc_machine_ready fmtest agent-host' || fail "a newer version is ready"
-  machine_json connected 0.1.21 true
-  rc=0; out=$(hc_shell 'fm_backend_hc_machine_ready fmtest agent-host' 2>&1) || rc=$?
-  expect_code 1 "$rc" "an old machine is refused"
-  assert_contains "$out" "agent-host" "the message names the machine"
-  assert_contains "$out" "0.1.21" "the message names the reported version"
-  assert_contains "$out" "0.1.22" "the message names the required version"
-  machine_json needs_login 0.1.22 true
-  rc=0; out=$(hc_shell 'fm_backend_hc_machine_ready fmtest agent-host' 2>&1) || rc=$?
-  expect_code 1 "$rc" "a machine that is not connected is refused"
-  assert_contains "$out" "not connected" "the message says the machine is not connected"
-  assert_contains "$out" "needs_login" "the message names the reported state"
-  machine_json connected 0.1.22 false
-  rc=0; out=$(hc_shell 'fm_backend_hc_machine_ready fmtest agent-host' 2>&1) || rc=$?
-  expect_code 1 "$rc" "a machine without linger is refused"
-  assert_contains "$out" "keep running after logout" "the message names the linger failure"
-  jq -n '{machines: []}' > "$D/machine.json"
-  rc=0; out=$(hc_shell 'fm_backend_hc_machine_ready fmtest agent-host' 2>&1) || rc=$?
-  expect_code 1 "$rc" "an unknown machine is refused"
-  assert_contains "$out" "is not added" "the message says the machine is unknown"
-  printf 'not json\n' > "$D/machine.json"
-  rc=0; out=$(hc_shell 'fm_backend_hc_machine_ready fmtest agent-host' 2>&1) || rc=$?
-  expect_code 1 "$rc" "an unreadable machine list is refused"
-  assert_contains "$out" "could not read" "the message says the list was unreadable"
-  machine_json connected bogus true
-  rc=0; out=$(hc_shell 'fm_backend_hc_machine_ready fmtest agent-host' 2>&1) || rc=$?
-  expect_code 1 "$rc" "an unparseable version is refused"
-  assert_contains "$out" "version" "the message names the version problem"
-  expect_refused hc_shell 'fm_backend_hc_machine_ready fmtest "bad/name"'
-  expect_refused hc_shell 'fm_backend_hc_machine_ready "" agent-host'
-  assert_contains "$(cat "$D/log")" $'machine\x1fls\x1f--json' "readiness reads the session's machine list"
-  pass "hc: machine readiness refuses each failure with its own message"
-}
-
 fm_test_run \
   test_hc_is_spawn_capable_and_needs_app_signals \
   test_required_tool_check_uses_the_adapter_resolver \
@@ -1080,10 +916,4 @@ fm_test_run \
   test_endpoint_state_cannot_be_faked_by_program_text \
   test_pause_waits_on_hc_only_when_the_core_lists_terminal_wait \
   test_pause_wakes_early_on_news_and_never_spins \
-  test_kill_waits_for_the_exit_when_the_core_supports_it \
-  test_machine_address_shape_is_validated \
-  test_machine_endpoint_metadata_validates \
-  test_machine_terminal_capture_send_keys_and_kill \
-  test_machine_agent_state_probes_the_machine_group \
-  test_machine_agent_state_does_not_read_a_local_process \
-  test_machine_readiness_names_each_failure
+  test_kill_waits_for_the_exit_when_the_core_supports_it

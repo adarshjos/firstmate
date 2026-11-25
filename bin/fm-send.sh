@@ -24,10 +24,8 @@
 # local task, or the remote home's host-local inbox reached through fm-on.sh
 # for a remote secondmate - and the endpoint receives only one short constant
 # self-describing doorbell, best-effort. Pane backends type its line plus Enter;
-# T3 Code starts one native turn. A task on an hc machine (hc_machine in its
-# record) also gets the record pushed to the host's inbox before the ring; a
-# failed push exits 0 with nothing rung and leaves the record for the mirror.
-# The durable record IS the delivery, so the record's fate alone governs the exit: 0 = the steer is
+# T3 Code starts one native turn. The durable record IS
+# the delivery, so the record's fate alone governs the exit: 0 = the steer is
 # durably sent (recorded); nonzero = nothing was confirmed delivered and a
 # resend is appropriate (unresolvable target, an endpoint that cannot be
 # locked and revalidated or that retired or changed, an unwritable record, a
@@ -288,21 +286,6 @@ fm_send_id_from_meta() { # <meta-file>
   local base
   base=${1##*/}
   printf '%s' "${base%.meta}"
-}
-
-# Push one Mac inbox record to the machine host through its idempotent writer.
-# The host keeps the record name, so a repeat push never writes a second copy.
-fm_send_push_machine_record() { # <meta-file> <task-id> <record-path>
-  local meta=$1 id=$2 rec=$3 row machine host_home session body
-  row=$(fm_hcm_record_read "$meta") || return 1
-  machine=${row%%|*}
-  host_home=$(printf '%s' "$row" | cut -d'|' -f3)
-  session=$(fm_meta_get "$meta" hc_session)
-  body=$(fm_task_inbox_body "$rec" && printf x) || return 1
-  body=${body%x}
-  printf '%s' "$body" | fm_hcm_exec "$session" "$machine" 60 \
-    --cwd "$host_home" --env "FM_HOME=$host_home" --stdin -- \
-    "$host_home/bin/fm-worker-host.sh" inbox-put "$id" "${rec##*/}" >/dev/null
 }
 
 # fm_send_clear_after_interrupt: muse RESTORES the interrupted prompt back into
@@ -1240,17 +1223,6 @@ else
     if [ -n "$RESOLVE_KEYS" ]; then
       fm_send_close_resolved_keys "$RESOLVE_ANSWER_TEXT" || exit 1
       fm_send_feed_resolved_holds "$RESOLVE_ANSWER_TEXT" || exit 1
-    fi
-    # A machine task's worker reads the host's copy of the inbox: push the
-    # record there before ringing. A failed push leaves the Mac record for the
-    # mirror's next round, and nothing rings for a record the host lacks.
-    if [ "$TARGET_BACKEND" = hc ] && [ -n "$(fm_meta_get "$TARGET_META" hc_machine)" ]; then
-      # shellcheck source=bin/fm-hc-machine-lib.sh
-      . "$SCRIPT_DIR/fm-hc-machine-lib.sh"
-      if ! fm_send_push_machine_record "$TARGET_META" "$INBOX_TASK_ID" "$INBOX_RECORD"; then
-        echo "fm-send: the host copy of the steer could not be written; the steer is durably recorded at $INBOX_RECORD, nothing was rung, and the host copy is still owed" >&2
-        exit 0
-      fi
     fi
     # Ring the doorbell, best-effort: no ring outcome changes the exit status,
     # because the watcher owns loss detection from here, either through its

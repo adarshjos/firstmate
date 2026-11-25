@@ -198,18 +198,6 @@
 # Projected closes share the presentation-order lock, refuse to close the
 # captain's active tab, and restore the exact response-derived pre-close tab
 # if Herdr's last-pane cleanup focuses an unrelated neighboring workspace.
-# Host mode (.fm-worker-host marker, bin/fm-worker-host.sh): teardown skips the
-# backlog transition and the scout captain-call gate and refuses a secondmate
-# record; every landed-work gate stays. The parent home runs the captain-call
-# gate itself.
-# A task whose record names an hc machine (hc_machine=, bin/fm-hc-machine-lib.sh)
-# is torn down in two halves. The Mac pulls the scout report, mirrors an empty
-# host completion attestation, runs the captain-call gate, then runs the host's
-# own `bin/fm-teardown.sh <id>` through `hc exec --on <machine>`, passing --force
-# only when the captain did. Any host refusal, failed exec, or exit 0 without the
-# host's `teardown <id> complete` line leaves every Mac record in place. After the
-# host confirms, the Mac records host_teardown=done, retires the status mirror,
-# and does its own record and backlog completion; a rerun skips the host half.
 # Secondmates (kind=secondmate in meta) are retired explicitly. Normal
 # teardown refuses while their home has in-flight crewmate meta files; --force
 # is the approved discard path that prevalidates child removal targets, locks each
@@ -791,14 +779,6 @@ fm_backlog_record_present "$META" "task record" "$STATE" || {
 }
 TEARDOWN_META_KIND=$(fm_meta_get "$META" kind)
 [ -n "$TEARDOWN_META_KIND" ] || TEARDOWN_META_KIND=ship
-TEARDOWN_HOST_MODE=0
-if fm_host_mode_active "$FM_HOME"; then
-  TEARDOWN_HOST_MODE=1
-  [ "$TEARDOWN_META_KIND" != secondmate ] || {
-    echo "REFUSED: this home is a worker host (.fm-worker-host); it holds no secondmate" >&2
-    exit 1
-  }
-fi
 # Retiring a persistent secondmate is main's alone in both postures; the kind
 # is read under the metadata lock (role partition: bin/fm-lease-lib.sh).
 [ "$TEARDOWN_META_KIND" != secondmate ] || fm_lease_forbid_branch "secondmate retirement (fm-teardown)"
@@ -849,11 +829,11 @@ case "$TEARDOWN_WINDOW_COUNT:$(fm_meta_get "$META" window)" in
     ;;
 esac
 if [ "$TEARDOWN_CLEANUP_RECOVERY" != orca ]; then
-  if [ "$TEARDOWN_HOST_MODE" -eq 0 ] && fm_backlog_transition_applies "$CONFIG" "$DATA" "$TEARDOWN_META_KIND"; then
+  if fm_backlog_transition_applies "$CONFIG" "$DATA" "$TEARDOWN_META_KIND"; then
     TEARDOWN_BACKLOG_APPLIES=1
   else
     TEARDOWN_BACKLOG_GATE_STATUS=$?
-    if [ "$TEARDOWN_HOST_MODE" -eq 0 ] && [ "$TEARDOWN_BACKLOG_GATE_STATUS" -eq 2 ]; then
+    if [ "$TEARDOWN_BACKLOG_GATE_STATUS" -eq 2 ]; then
       echo "error: task $ID cannot be torn down because its backlog data directory is inaccessible: $DATA ($FM_BACKLOG_TRANSITION_ERROR)" >&2
       exit 1
     fi
@@ -1450,175 +1430,6 @@ remove_pr_poll_artifacts() {
     "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust" || return 1
 }
 
-# A task whose terminal runs on an hc machine (bin/fm-hc-machine-lib.sh): the
-# host's own teardown owns the worktree, branch and terminal, and its refusal is
-# this teardown's refusal. Only the Mac's records are cleaned here, and only
-# after the host confirmed its cleanup. Returns 3 for any other record.
-machine_task_teardown() {
-  local row machine host_home host_wt session hsession cfg_home kind out keys
-  local host_rc=0 lost=0 marker gen busy_gen window pr mode rel
-  local -a done_args=()
-  [ -n "$(fm_meta_get "$META" hc_machine)" ] || return 3
-  # shellcheck source=bin/fm-hc-machine-lib.sh
-  . "$SCRIPT_DIR/fm-hc-machine-lib.sh" || { echo "REFUSED: cannot load hc machine support" >&2; return 1; }
-  kind=$TEARDOWN_META_KIND
-  [ "$kind" != secondmate ] && [ "$TEARDOWN_HOST_MODE" -eq 0 ] \
-    || { echo "REFUSED: a machine task record cannot be a secondmate or live in a worker host" >&2; return 1; }
-  fm_hcm_record_is_machine "$META" || { echo "REFUSED: task $ID's record names a machine but not the hc backend" >&2; return 1; }
-  fm_backend_validate_task_endpoint "$META" "$ID" || return 1
-  row=$(fm_hcm_record_read "$META") || { echo "REFUSED: task $ID's machine record is inconsistent; preserving task state." >&2; return 1; }
-  IFS='|' read -r machine _ host_home _ host_wt <<EOF_ROW
-$row
-EOF_ROW
-  session=$(fm_meta_get "$META" hc_session)
-  cfg_home=$(fm_hcm_host_home "$machine") || return 1
-  [ "$host_home" = "$cfg_home" ] || {
-    echo "REFUSED: task $ID's host home '$host_home' is not the configured host home '$cfg_home' of machine '$machine'" >&2
-    return 1
-  }
-  hsession=$(fm_hcm_host_session "$machine") || return 1
-  [ "$TEARDOWN_LEGACY_PENDING" -eq 0 ] \
-    || { echo "REFUSED: a machine task record needs the spawn_gen its spawn published; --legacy-record does not apply" >&2; return 1; }
-
-  if [ "$(fm_meta_get "$META" host_teardown)" != "done" ]; then
-    if [ "$kind" = scout ]; then
-      if [ "$FORCE" != --force ]; then
-        FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-          "$SCRIPT_DIR/fm-procevent-hc-machine.sh" pull-report "$ID" >/dev/null 2>&1 || {
-          echo "REFUSED: scout task $ID has no report that could be pulled from machine '$machine'." >&2
-          echo "The report is the work product. Have the crewmate write it, or use --force after explicit discard approval." >&2
-          return 1
-        }
-        if [ "$(fm_meta_get "$META" decisions_reviewed)" != 1 ]; then
-          if keys=$(fm_hcm_file_read "$session" "$machine" "$host_home/state/$ID.meta" 2>/dev/null | fm_hcm_attestation_parse); then
-            [ -z "$keys" ] || {
-              echo "REFUSED: the host's completion attestation for $ID names held tasks in decision_keys ($keys), which the Mac cannot verify; hold them on the Mac and attest with bin/fm-captain-hold.sh complete" >&2
-              return 1
-            }
-            if ! fm_hcm_meta_set "$META" decisions_reviewed 1 || ! fm_hcm_meta_set "$META" decision_keys ''; then
-              echo "REFUSED: could not mirror the host's completion attestation for $ID" >&2
-              return 1
-            fi
-          fi
-        fi
-        if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-            FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-captain-hold.sh" verify "$ID" >/dev/null; then
-          echo "REFUSED: scout task $ID has not passed the captain-call completion gate." >&2
-          echo "Inventory its report and any visual review through bin/fm-captain-hold.sh before teardown." >&2
-          return 1
-        fi
-      else
-        FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-          "$SCRIPT_DIR/fm-procevent-hc-machine.sh" pull-report "$ID" >/dev/null 2>&1 || true
-      fi
-    fi
-    if out=$(fm_hcm_host_teardown "$session" "$machine" "$host_home" "$hsession" "$ID" ${FORCE:+"$FORCE"} 2>&1); then
-      host_rc=0
-    else
-      host_rc=$?
-    fi
-    case "$host_rc" in
-      0)
-        printf '%s\n' "$out" | grep -Eq "^teardown $ID complete" || host_rc=-1 ;;
-      "$TEARDOWN_LOST_SLOT_EXIT")
-        printf '%s\n' "$out" | grep -Eq "^teardown $ID finished its cleanup|^warning: treehouse return left pool slot" \
-          && lost=1 || host_rc=-1 ;;
-    esac
-    if [ "$host_rc" -ne 0 ] && [ "$lost" -eq 0 ]; then
-      [ -z "$out" ] || printf '%s\n' "$out" >&2
-      if [ "$host_rc" -eq -1 ]; then
-        echo "REFUSED: machine '$machine' did not confirm the cleanup of task $ID; the Mac record is unchanged. Inspect the host before retrying." >&2
-      else
-        echo "REFUSED: host teardown refused task $ID on machine '$machine' (exit $host_rc); the Mac record is unchanged. Resolve it on the host." >&2
-      fi
-      return 1
-    fi
-    [ "$lost" -eq 0 ] || printf '%s\n' "$out" | grep -E '^(warning: treehouse return left pool slot |  )' >&2 || true
-    fm_hcm_meta_set "$META" host_teardown "done" \
-      || { echo "error: the host cleaned up task $ID but the Mac could not record it; re-run teardown to finish" >&2; return 1; }
-  fi
-
-  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$SCRIPT_DIR/fm-procevent-hc-machine.sh" retire "$ID" >/dev/null 2>&1 \
-    || { echo "error: the host cleaned up task $ID but its status mirror could not be retired; re-run teardown to finish" >&2; return 1; }
-  rm -f -- "$STATE/.hc-machine-mirrored-$ID"
-
-  if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
-    pr=$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)
-    mode=$(grep '^mode=' "$META" | cut -d= -f2- || true)
-    case "$kind" in
-      scout)
-        rel=$(fm_backlog_data_relative "$DATA") || return 1
-        if [ "$TEARDOWN_BACKLOG_TRANSITION" = retain ]; then
-          [ ! -f "$DATA/$ID/report.md" ] || done_args=(--report "$rel/$ID/report.md")
-        elif [ "$FORCE" = --force ]; then
-          done_args=(--note discarded)
-        else
-          done_args=(--report "$rel/$ID/report.md")
-        fi
-        ;;
-      *)
-        if [ "$mode" = local-only ]; then done_args=(--note "local main")
-        elif [ -n "$pr" ]; then done_args=(--pr "$pr"); fi
-        ;;
-    esac
-    gen=$TEARDOWN_META_SPAWN_GEN
-    marker=$(fm_backlog_close_marker_path "$STATE" "$ID") || return 1
-    if [ "$TEARDOWN_BACKLOG_TRANSITION" = retain ]; then
-      fm_backlog_close_marker_write "$STATE" "$ID" "$DATA" "$gen" --retain "${done_args[@]+"${done_args[@]}"}" || {
-        echo "error: the pending backlog retain for $ID could not be recorded ($FM_BACKLOG_TRANSITION_ERROR); retaining every Mac record" >&2
-        return 1
-      }
-    else
-      fm_backlog_close_marker_write "$STATE" "$ID" "$DATA" "$gen" "${done_args[@]+"${done_args[@]}"}" || {
-        echo "error: the pending backlog close for $ID could not be recorded ($FM_BACKLOG_TRANSITION_ERROR); retaining every Mac record" >&2
-        return 1
-      }
-    fi
-  fi
-
-  window=$(fm_meta_get "$META" window)
-  busy_gen=$(fm_meta_get "$META" busy_gen)
-  [ -n "$busy_gen" ] || busy_gen=$(cat "$STATE/$ID.busy-gen" 2>/dev/null || true)
-  "$SCRIPT_DIR/fm-inactive-reconcile.sh" report "$ID" \
-    || { echo "error: $ID's final outcome has not reached the parent channel; retaining every Mac record so a rerun can retry the delivery" >&2; return 1; }
-  teardown_export_records "$STATE" "$ID" || return 1
-  retire_busy_state "$STATE" "$ID" "$busy_gen" || return 1
-  [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
-  teardown_retire_status "$STATE" "$ID" || return 1
-  fm_wake_queue_prune_task "$STATE" "$ID" "$window" 2>/dev/null || true
-  rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
-    "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
-    "$STATE/$ID.reconcile-nudged" "$STATE/$ID.pr-register-refused" "$STATE/$ID.pr-register-timed-out"
-  remove_pr_poll_artifacts "$STATE" "$ID" || return 1
-  rm -rf "$STATE/$ID.inbox"
-  if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
-    fm_backlog_atomic_transition "$TEARDOWN_BACKLOG_TRANSITION" "$STATE/$ID.meta" "$marker" "$DATA" "$ID" "$STATE" \
-      "${done_args[@]+"${done_args[@]}"}" \
-      || { echo "error: the host cleaned up $ID, but its backlog item could not be closed atomically ($FM_BACKLOG_TRANSITION_ERROR); the pending close is recorded and the next session start retries it" >&2; return 1; }
-  else
-    fm_backlog_atomic_transition remove "$STATE/$ID.meta" "task record" "$STATE" \
-      || { echo "error: the host cleaned up $ID, but its task record could not be removed ($FM_BACKLOG_TRANSITION_ERROR)" >&2; return 1; }
-  fi
-  fm_lock_release "$META_LOCK"
-  META_LOCK_HELD=0
-  printf 'teardown %s complete (hc machine %s, worktree %s)\n' "$ID" "$machine" "$host_wt"
-  [ "$lost" -eq 0 ] || return "$TEARDOWN_LOST_SLOT_EXIT"
-  return 0
-}
-
-if machine_task_teardown; then
-  machine_teardown_rc=0
-else
-  machine_teardown_rc=$?
-fi
-if [ "$machine_teardown_rc" -ne 3 ]; then
-  if [ "$machine_teardown_rc" -eq 0 ] || [ "$machine_teardown_rc" -eq "$TEARDOWN_LOST_SLOT_EXIT" ]; then
-    teardown_refresh_home_summary
-  fi
-  exit "$machine_teardown_rc"
-fi
-
 # This is the first cleanup authorization check. It is metadata-only and must
 # complete before fm-guard, a backend command, file removal, branch deletion,
 # worktree return, registry change, or process termination can run.
@@ -2174,7 +1985,6 @@ backlog_refresh_reminder() {
   local backlog_display root backend=markdown
   [ "$KIND" = secondmate ] && return 0
   [ "$CLEANUP_RECOVERY" = orca ] && return 0
-  [ "$TEARDOWN_HOST_MODE" = 1 ] && return 0
   if root=$(fm_backlog_root "$DATA"); then
     backend=$(fm_tasks_axi_backend "$root") || return 2
   fi
@@ -4069,9 +3879,7 @@ if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ]; then
     echo "The report is the work product. Have the crewmate write it, or use --force after explicit discard approval." >&2
     exit 1
   fi
-  # A worker host keeps no backlog, so the parent home runs this gate before it
-  # calls the host's teardown (machine_task_teardown).
-  if [ "$TEARDOWN_HOST_MODE" -eq 0 ] && ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+  if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
       FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-captain-hold.sh" verify "$ID" >/dev/null; then
     echo "REFUSED: scout task $ID has not passed the captain-call completion gate." >&2
     echo "Inventory its report and any visual review through bin/fm-captain-hold.sh before teardown." >&2
@@ -4527,12 +4335,6 @@ teardown_launch_home_token() {
 LAUNCH_HOME_TOKEN=$(teardown_launch_home_token "$FM_HOME") || LAUNCH_HOME_TOKEN=
 if [ -n "$LAUNCH_HOME_TOKEN" ]; then
   rm -rf "/tmp/fm-$ID+$LAUNCH_HOME_TOKEN"
-fi
-# A machine task's GitHub token lives in memory-only host storage
-# (bin/fm-worker-host.sh gh-token-*); it goes with the task on every path that reaches cleanup.
-if [ "$TEARDOWN_HOST_MODE" -eq 1 ]; then
-  FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-worker-host.sh" gh-token-clear "$ID" >/dev/null 2>&1 \
-    || echo "warning: could not clear the GitHub token directory for $ID; it clears on reboot or after a day" >&2
 fi
 remove_pr_poll_artifacts "$STATE" "$ID" || exit 1
 retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
