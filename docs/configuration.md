@@ -637,6 +637,9 @@ Task meta records `backend=` only for a non-default backend; an absent `backend=
 - A tern task additionally records `tern_session_id=`, `tern_tab_id=`, and `tern_block_id=`.
 - For hc endpoint fields and automatic-selection provenance, see [Task shape and metadata](hc-backend.md#task-shape-and-metadata).
 
+- A task whose dispatch resolution recorded a `role` records `role=<name>` as well; relaunch reuses it.
+  A pipeline `--role` stage record owns that key when present.
+
 ### Task selectors
 
 Task selectors for `fm-peek.sh`, `fm-send.sh`, and `fm-crew-state.sh` resolve centrally through `fm_backend_resolve_selector`.
@@ -2179,6 +2182,17 @@ See [`docs/examples/crew-dispatch.json`](examples/crew-dispatch.json) for a star
 
 Secondmate homes inherit this file from the primary, so a secondmate's own crewmates apply the same dispatch profile behavior.
 
+## Crew roles (config/roles/<role>.md)
+
+A crew role is a markdown file at `$FM_HOME/config/roles/<role>.md` in the effective config directory.
+It is private home configuration, and the repository ships no role files.
+The role name is letters, digits, dot, dash, and underscore, and does not start with a dot.
+`bin/fm-brief.sh <task-id> <repo> ... --role <name>` (ship or scout) inserts the file's content as a `# Role` section directly after `# Task`.
+A missing or unreadable file refuses the scaffold with an error that names the expected path.
+A line `interactive: true` in the file also adds an `## Interactive seat` block that lets the captain type in the worker's terminal and replaces, for that task only, the rule that the worker never addresses the captain.
+Without `--role` the brief is unchanged.
+A dispatch rule names a role with its `role` field, and `bin/fm-dispatch-resolve.sh` prints it ("Rule role" below); `bin/fm-spawn.sh` then records it as `role=` in task meta and does not change launch, toolset, MCP, permission, or plugin handling.
+
 ## Typed dispatch resolution (.env FM_DISPATCH_PROVIDER, FM_DISPATCH_MODEL)
 
 `bin/fm-dispatch-resolve.sh` resolves one concrete crewmate or scout profile from a written brief through typesafe.ai, OpenRouter, any System One-compatible host, or OpenAI, so the rule match that firstmate otherwise reasons out in its own context becomes one short tool turn.
@@ -2290,7 +2304,7 @@ No qualifying option, or two equally probable qualifying options, produces `ambi
 
 | Result | Meaning |
 | --- | --- |
-| `clear` | A `profile:` line ready for `fm-spawn.sh`. |
+| `clear` | A `profile:` line ready for `fm-spawn.sh`, plus a `role: <name>` line when the matched rule declares a `role`. |
 | `ambiguous` | Confidence below the floor with no runner-up taken. |
 | `escalate` | An approval-gated rule, unverifiable rule floor, nothing rankable, or a genuine tie. |
 | `error` | API, network, malformed response metadata, rendering, quota-axi failure, or a declared credential source that cannot supply its key. |
@@ -2300,6 +2314,13 @@ Every result above exits 0.
 - Response probabilities must contain exactly every offered choice, use numeric values from 0 through 1, and sum to approximately 1 within 0.01.
 - Only a usage or configuration error exits 2: an unreadable brief, an existing but unreadable or malformed canonical rules file, an unreadable or invalid credential source declaration, a missing `jq`, an unknown provider, a non-typesafe provider without a model, an invalid `TYPESAFE_BASE` for TypeSafe, or `systemone` without a valid base URL, each reported and never selected around.
 - Missing `curl` is a normal structured `error` outcome with exit 0 so firstmate uses today's routing.
+
+**Rule role**
+
+A rule's optional `role` is a plain name of letters, digits, dot, dash, and underscore.
+On `clear`, the output gains one extra line after `profile:`, `  role: <name>`, only when the rule that supplied the selection declares a `role`; a fall-through to `default` carries none.
+No other output line changes.
+Pass the name to `bin/fm-brief.sh --role <name>` ("Crew roles" below).
 
 **Firstmate retains the dispatch decision**
 
@@ -2315,6 +2336,7 @@ Firstmate passes its profile line unless it states a reason to override, such as
 For a brief at `data/<id>/brief.md`, or `<FM_DATA_OVERRIDE>/<id>/brief.md` when that override is set, each run first removes that task's `dispatch-resolution.json`, so a decision never outlives a later run.
 Every outcome that exits 0, including off, then writes one JSON object there: `task` (the `<id>`), `status` (`clear`, `ambiguous`, `escalate`, `error`, or `off`), and `profile`.
 On `clear`, `profile` holds `harness`, `model`, and `effort`, each `null` when the chosen profile leaves it unset; otherwise `profile` is `null`.
+A `clear` match whose rule declares a `role` also writes `role`.
 A usage or configuration error (exit 2) writes no record.
 `fm-spawn.sh` reads this record as the task's decision, as "Per-launch overrides and inherited defaults" describes.
 

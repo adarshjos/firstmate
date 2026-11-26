@@ -14,9 +14,14 @@
 # charters still use a single `{TASK}` charter fill. Firstmate may adjust other
 # sections when the task genuinely deviates (e.g. working an existing external
 # PR instead of shipping a new one).
-# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--branch-prefix <prefix>] [--base-branch <branch>] [--forge <none|gerrit|forgejo|external> [--shape squash]] [--pr <auto|manual>] [--herdr-lab]
-#        fm-brief.sh <task-id> <repo-name> --scout [--base-branch <branch>] [--herdr-lab]
+# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--branch-prefix <prefix>] [--base-branch <branch>] [--forge <none|gerrit|forgejo|external> [--shape squash]] [--pr <auto|manual>] [--role <name>] [--herdr-lab]
+#        fm-brief.sh <task-id> <repo-name> --scout [--base-branch <branch>] [--role <name>] [--herdr-lab]
 #        fm-brief.sh <task-id> --secondmate {<project>...|--no-projects}
+#   --role <name> (ship and scout) inserts $CONFIG/roles/<name>.md as a `# Role`
+#   section directly after `# Task`; a missing file refuses with the expected path.
+#   A line `interactive: true` in the role file adds an `## Interactive seat`
+#   block that lets the captain type in the worker's terminal. Without --role the
+#   brief is unchanged.
 #   --scout writes the scout contract instead: the deliverable is a report at
 #   data/<task-id>/report.md (no branch, no push, no PR) and the worktree is scratch.
 #   It offers the Lavish review loop only when `fm-bootstrap.sh lavish-compatible`
@@ -245,6 +250,8 @@ PROJECT_DIR=
 PROJECT_DIR_SET=0
 TICKET=
 NEW_DESPITE=
+ROLE=
+ROLE_SET=0
 POS=()
 want_value=
 for a in "$@"; do
@@ -263,6 +270,7 @@ for a in "$@"; do
       project) PROJECT_DIR=$a; PROJECT_DIR_SET=1 ;;
       ticket) TICKET=$a ;;
       new-despite) NEW_DESPITE=$a ;;
+      role) ROLE=$a; ROLE_SET=1 ;;
       *) echo "error: internal parser state for --$want_value" >&2; exit 1 ;;
     esac
     want_value=
@@ -293,6 +301,8 @@ for a in "$@"; do
     --ticket=*) TICKET=${a#--ticket=} ;;
     --new-despite) want_value="new-despite" ;;
     --new-despite=*) NEW_DESPITE=${a#--new-despite=} ;;
+    --role) want_value="role" ;;
+    --role=*) ROLE=${a#--role=}; ROLE_SET=1 ;;
     # yolo never reaches the worker: it is firstmate's merge authority, not a
     # brief input. Refuse it loudly so it is never silently dropped here and then
     # believed to have been recorded.
@@ -369,6 +379,20 @@ if [ "$BASE_BRANCH_SET" -eq 1 ]; then
     exit 1
   fi
   fm_base_branch_valid "$BASE_BRANCH" "$MODE" "$FORGE" "fm-brief.sh --base-branch" || exit 1
+fi
+if [ "$ROLE_SET" -eq 1 ]; then
+  if [ "$KIND" = secondmate ]; then
+    echo "error: --role applies only to ship and scout briefs" >&2
+    exit 1
+  fi
+  case "$ROLE" in
+    ''|*[!A-Za-z0-9._-]*|.*) echo "error: --role takes a role name of letters, digits, dot, dash, and underscore, not starting with a dot" >&2; exit 1 ;;
+  esac
+  ROLE_FILE="$CONFIG/roles/$ROLE.md"
+  [ -f "$ROLE_FILE" ] && [ -r "$ROLE_FILE" ] || {
+    echo "error: role '$ROLE' has no role file; expected a readable file at $ROLE_FILE" >&2
+    exit 1
+  }
 fi
 if [ "$KIND" != ship ]; then
   [ "$UPSTREAM_CONSENT_SET" -eq 0 ] || {
@@ -689,6 +713,21 @@ IFS= read -r -d '' TASK_SECTION <<'EOF' || true
 {FIRSTMATE_SPEC}
 EOF
 TASK_SECTION=${TASK_SECTION%$'\n'}
+
+if [ "$ROLE_SET" -eq 1 ]; then
+  ROLE_BODY=$(cat "$ROLE_FILE") || { echo "error: could not read role file $ROLE_FILE" >&2; exit 1; }
+  TASK_SECTION="$TASK_SECTION
+
+# Role
+$ROLE_BODY"
+  if printf '%s\n' "$ROLE_BODY" | grep -Eq '^[[:space:]]*interactive:[[:space:]]*true[[:space:]]*$'; then
+    TASK_SECTION="$TASK_SECTION
+
+## Interactive seat
+The captain may type directly in this terminal. When they do, answer them directly here, treat their words as authoritative, and keep writing your status events and your design notes to data/$ID/design.md so Firstmate can track the work.
+This replaces, for this task only, the rule that you never address the captain."
+  fi
+fi
 
 # One shared string keeps the ship and scout infrastructure rule identical.
 # Rule 2 governs file edits, so it does not prohibit pool administration.

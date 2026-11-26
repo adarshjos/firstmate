@@ -3420,6 +3420,19 @@ if [ -n "$STAGE_ROLE" ] && [ "$RELAUNCH" -eq 0 ]; then
     '{parent: $parent, mode: $mode, stage: $stage, role: $role, attempt: $attempt, effort: $effort, toolset: $toolset, input_digest: $digest}') || exit 1
 fi
 
+# The brief role fm-dispatch-resolve.sh recorded for a clear match. It is meta-only
+# here: fm-brief.sh --role already put the role text in the brief. A pipeline --role
+# (STAGE_ROLE) owns the same meta key, so it wins; relaunch reuses the recorded one.
+BRIEF_ROLE=
+if [ "$KIND" != secondmate ] && [ -z "$STAGE_ROLE" ]; then
+  if [ "$RELAUNCH" -eq 1 ]; then
+    [ -n "$(fm_meta_get "$RELAUNCH_META" toolset)" ] || BRIEF_ROLE=$(fm_meta_get "$RELAUNCH_META" role)
+  elif [ -f "$DISPATCH_RECORD" ]; then
+    BRIEF_ROLE=$(jq -r --arg id "$ID" 'select(.task == $id and .status == "clear") | .role // ""' "$DISPATCH_RECORD" 2>/dev/null) || BRIEF_ROLE=
+  fi
+  case "$BRIEF_ROLE" in *[!A-Za-z0-9._-]*) echo "error: the recorded dispatch role is not a plain name" >&2; exit 1 ;; esac
+fi
+
 # muse, gemini, devin, commandcode, polytoken, cortex, and kiro are verified as CREWMATE/SCOUT adapters only. A secondmate is
 # a firstmate instance, so it needs a primary supervision protocol.
 # gemini has none: docs/supervision-protocols/ carries no gemini wake protocol
@@ -7544,6 +7557,7 @@ preserve_relaunch_meta() {
     [ -z "$STAGE_TOOLSET" ] || echo "toolset=$STAGE_TOOLSET"
     [ -z "$STAGE_DIGEST" ] || echo "input_digest=$STAGE_DIGEST"
   fi
+  [ -n "$STAGE_RECORD" ] || [ -z "$BRIEF_ROLE" ] || echo "role=$BRIEF_ROLE"
   # The detected OpenCode major, recorded so fm-control sends the exit key this
   # agent's TUI understands. Written only when a version was resolved, so a
   # non-opencode or undetectable task record stays byte-identical.
